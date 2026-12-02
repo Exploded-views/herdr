@@ -140,12 +140,12 @@ jobs:
       - name: just ci (same filter as upstream's macOS job)
         run: just ci 'not binary(live_handoff)'
 
-  # Upstream's `check (windows-latest)` runs `just test`, and nextest stops at the first failure
+  # Upstream's `check (windows-2022)` runs `just test`, and nextest stops at the first failure
   # there, so one red test hides the rest. This job runs the tests only, with --no-fail-fast, so
   # every Windows failure shows in one run. Setup is copied from upstream's windows leg.
   windows:
     if: github.repository == 'Exploded-views/herdr'
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 90
     permissions:
       contents: read

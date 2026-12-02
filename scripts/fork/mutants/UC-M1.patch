@@ -1,0 +1,16 @@
+# herdr-fork: mutant UC-M1. Unofficial stopgap; see FORK.md.
+diff --git a/src/pane.rs b/src/pane.rs
+--- a/src/pane.rs
++++ b/src/pane.rs
+@@ -2823,10 +2823,7 @@
+                     }
+                 };
+                 child_wait_completed.store(true, Ordering::Release);
+-                // The pid may be reused from now on: stop matching callers against it.
+-                if let Ok(mut identity) = child_identity.lock() {
+-                    *identity = None;
+-                }
++                let _ = &child_identity;
+                 if let Err(e) = events
+                     .send(AppEvent::PaneDied {
+                         pane_id,
