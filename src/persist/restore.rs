@@ -2313,10 +2313,15 @@ mod tests {
         assert_eq!(identity.pid, pid);
 
         assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
-        let cleared = (0..100).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            spawned.child_identity().is_none()
-        });
+        // The child wait runs as a tokio task: yield to it while polling.
+        let mut cleared = false;
+        for _ in 0..100 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            if spawned.child_identity().is_none() {
+                cleared = true;
+                break;
+            }
+        }
         assert!(
             cleared,
             "the identity of an exited spawned pane must be cleared"
