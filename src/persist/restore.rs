@@ -2285,6 +2285,50 @@ mod tests {
         drop(runtimes);
     }
 
+    /// A spawned pane's shell can exit and its pid be reused, so the cached identity is
+    /// dropped when the child is reaped. Otherwise a stranger with the reused pid would match.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn spawned_pane_child_identity_cleared_on_exit() {
+        let (snapshot, _) = snapshot_with_saved_pane_history();
+        let (events, _events_rx) = mpsc::channel(32);
+        let (_workspaces, _terminals, runtimes) = restore(
+            &snapshot,
+            None,
+            24,
+            80,
+            4096,
+            test_restore_shell(),
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        );
+        let runtimes = crate::terminal::TerminalRuntimeRegistry::from(runtimes);
+        let spawned = runtimes.values().next().unwrap();
+
+        let pid = spawned.child_pid().expect("a running shell");
+        let identity = spawned.child_identity().expect("identity cached at spawn");
+        assert_eq!(identity.pid, pid);
+
+        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+        // The child wait runs as a tokio task: yield to it while polling.
+        let mut cleared = false;
+        for _ in 0..100 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            if spawned.child_identity().is_none() {
+                cleared = true;
+                break;
+            }
+        }
+        assert!(
+            cleared,
+            "the identity of an exited spawned pane must be cleared"
+        );
+        drop(runtimes);
+    }
+
     #[tokio::test]
     async fn restore_seeds_saved_pane_history_into_runtime() {
         let (snapshot, history) = snapshot_with_saved_pane_history();

@@ -25,9 +25,9 @@ on manual dispatch. It uses GitHub-hosted runners only, pinned actions (full com
 | `bench` | `ubuntu-latest` | `scripts/fork/linux-test.sh just bench-access`: the input log's per-input budgets, asserted on GitHub ubuntu-latest (Azure KVM guest), plus the input log's wall-clock visibility tests (`#[ignore = "timing: ..."]`, kept out of the regular suite so a loaded runner cannot flake it) |
 | `release-policy` | `ubuntu-latest` | `python3 scripts/fork/test-fork-release-workflow.py`: the release workflow's policy test |
 | `macos` | `macos-latest` | `just ci 'not binary(live_handoff)'` natively, with upstream's macOS filter |
-| `windows` | `windows-latest` | `cargo nextest run --locked --no-fail-fast` (tests only), set up as upstream's Windows leg is |
+| `windows` | `windows-2022` | `cargo nextest run --locked --no-fail-fast` (tests only), set up as upstream's Windows leg is |
 
-The `windows` job exists because upstream's `check (windows-latest)` stops at the first failing test; this one shows every Windows failure in a single run.
+The `windows` job exists because upstream's `check (windows-2022)` stops at the first failing test; this one shows every Windows failure in a single run.
 
 ## One image for local and CI Linux runs
 
