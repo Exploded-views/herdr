@@ -692,10 +692,12 @@ mod tests {
             panic!("nothing may be sent")
         });
         assert_eq!(code, 2, "{err}");
+        assert!(err.contains("--wake"), "{err}");
         let (code, _out, err) = run(&["pane", "set", "w1:p1", "--host-prompt"], |_| {
             panic!("nothing may be sent")
         });
         assert_eq!(code, 2, "{err}");
+        assert!(err.contains("--host-prompt"), "{err}");
     }
 
     #[test]

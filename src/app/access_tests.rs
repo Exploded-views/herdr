@@ -2185,3 +2185,38 @@ fn a_wake_that_is_not_a_string_fails_closed_and_keeps_the_section() {
         resolved.diagnostics
     );
 }
+
+#[test]
+fn a_skipped_section_that_holds_a_wake_key_fails_closed() {
+    use crate::access::policy::WakeSetting;
+    let resolved = config_from(
+        "[access.worker]\naccept_from = \"outside\"\nwake = \"allow\"\n[access.default]\ninput_mode = 1\nwake = \"allow\"\n",
+    )
+    .access
+    .resolve();
+    assert_eq!(
+        resolved.wake.by_name.get("worker"),
+        Some(&WakeSetting::Deny)
+    );
+    assert_eq!(resolved.wake.default, WakeSetting::Deny);
+    for place in ["access.worker", "access.default"] {
+        assert!(
+            resolved
+                .diagnostics
+                .iter()
+                .any(|d| d.contains(place) && d.contains("wake") && d.contains("deny")),
+            "{place}: {:?}",
+            resolved.diagnostics
+        );
+    }
+}
+
+#[test]
+fn a_skipped_section_without_a_wake_key_leaves_wake_alone() {
+    use crate::access::policy::WakeSetting;
+    let resolved = config_from("[access.worker]\naccept_from = \"outside\"\n")
+        .access
+        .resolve();
+    assert_eq!(resolved.wake.by_name.get("worker"), None);
+    assert_eq!(resolved.wake.default, WakeSetting::Allow);
+}

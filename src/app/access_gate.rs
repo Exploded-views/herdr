@@ -766,7 +766,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::access::policy::{AccessBindingId, Principal};
+    use crate::access::policy::{AccessBindingId, Principal, WakeSetting};
     use crate::api::schema::{
         AgentPromptParams, AgentSendKeysParams, AgentStartParams, PaneSendInputParams,
         PaneSendKeysParams, PaneSendTextParams, PingParams,
@@ -2562,6 +2562,235 @@ mod tests {
             ids.push(app.public_pane_id(0, *pane).unwrap());
         }
         (app, ids)
+    }
+
+    /// The five methods that change what herdr believes about a pane, aimed at `pane` (a public
+    /// pane id) or, for a rename, at the agent target `pane`.
+    fn identity_methods(pane: &str) -> Vec<Method> {
+        use crate::api::schema::{
+            AgentRenameParams, PaneAgentState, PaneClearAgentAuthorityParams,
+            PaneReportAgentParams, PaneReportAgentSessionParams, PaneReportMetadataParams,
+        };
+        vec![
+            Method::AgentRename(AgentRenameParams {
+                target: pane.into(),
+                name: Some("renamed".into()),
+            }),
+            Method::PaneReportAgent(PaneReportAgentParams {
+                pane_id: pane.into(),
+                source: "test".into(),
+                agent: "agent-x".into(),
+                state: PaneAgentState::Working,
+                message: None,
+                seq: None,
+                agent_session_id: None,
+                agent_session_path: None,
+                resume_argv: None,
+            }),
+            Method::PaneReportAgentSession(PaneReportAgentSessionParams {
+                pane_id: pane.into(),
+                source: "test".into(),
+                agent: "agent-x".into(),
+                seq: None,
+                agent_session_id: None,
+                agent_session_path: None,
+                session_start_source: None,
+                resume_argv: None,
+            }),
+            Method::PaneReportMetadata(PaneReportMetadataParams {
+                pane_id: pane.into(),
+                source: "user:metadata.test-1".into(),
+                agent: None,
+                applies_to_source: None,
+                title: Some("activity".into()),
+                display_agent: None,
+                state_labels: std::collections::HashMap::new(),
+                tokens: std::collections::HashMap::new(),
+                clear_title: false,
+                clear_display_agent: false,
+                clear_state_labels: false,
+                seq: None,
+                ttl_ms: None,
+            }),
+            Method::PaneClearAgentAuthority(PaneClearAgentAuthorityParams {
+                pane_id: pane.into(),
+                source: Some("test".into()),
+                seq: None,
+            }),
+        ]
+    }
+
+    fn from_pane(app: &App, index: usize) -> Caller {
+        Caller::Classified(CallerClass::Pane(terminal_of(app, pane_ids(app)[index])))
+    }
+
+    fn refused_for_all(app: &App, pane: &str, caller: &Caller) {
+        for method in identity_methods(pane) {
+            let name = method.operation().name;
+            match app.check_access(&method, caller) {
+                Err(AccessDenied::Control { .. }) => {}
+                other => panic!("{name}: expected a control refusal, got {other:?}"),
+            }
+        }
+    }
+
+    fn allowed_for_all(app: &App, pane: &str, caller: &Caller) {
+        for method in identity_methods(pane) {
+            let name = method.operation().name;
+            assert!(app.check_access(&method, caller).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn identity_change_on_a_policy_pane_is_refused_from_another_pane() {
+        let (mut app, ids) = named_agents();
+        let t0 = terminal_of(&app, pane_ids(&app)[0]);
+        protect(&mut app, &t0, vec![Principal::Outside]);
+        refused_for_all(&app, &ids[0], &from_pane(&app, 1));
+        allowed_for_all(&app, &ids[0], &from_pane(&app, 0));
+        allowed_for_all(&app, &ids[0], &outside());
+        allowed_for_all(
+            &app,
+            &ids[0],
+            &Caller::Classified(CallerClass::Outside { via_ssh: true }),
+        );
+    }
+
+    #[test]
+    fn identity_change_on_a_policy_pane_is_refused_from_every_non_owner_class() {
+        let (mut app, ids) = named_agents();
+        let t0 = terminal_of(&app, pane_ids(&app)[0]);
+        protect(&mut app, &t0, vec![Principal::Outside]);
+        let own = app.state.terminals[&t0]
+            .access
+            .as_ref()
+            .unwrap()
+            .binding
+            .clone();
+        for caller in [
+            Caller::Classified(CallerClass::Unknown { remote_hint: false }),
+            Caller::Classified(CallerClass::Unknown { remote_hint: true }),
+            Caller::Classified(CallerClass::Remote),
+            host_prompt(false),
+            Caller::Classified(CallerClass::Caller {
+                name: "ops".into(),
+                target: AccessBindingId::mint().unwrap(),
+                via_ssh: false,
+            }),
+        ] {
+            refused_for_all(&app, &ids[0], &caller);
+        }
+        allowed_for_all(
+            &app,
+            &ids[0],
+            &Caller::Classified(CallerClass::Caller {
+                name: "ops".into(),
+                target: own,
+                via_ssh: false,
+            }),
+        );
+    }
+
+    #[test]
+    fn identity_change_on_a_human_only_pane_is_refused_from_another_pane() {
+        let (mut app, ids) = named_agents();
+        let t0 = terminal_of(&app, pane_ids(&app)[0]);
+        app.state.terminals.get_mut(&t0).unwrap().input_mode = InputMode::HumanOnly;
+        refused_for_all(&app, &ids[0], &from_pane(&app, 1));
+        allowed_for_all(&app, &ids[0], &from_pane(&app, 0));
+    }
+
+    #[test]
+    fn identity_change_on_a_pane_that_opted_out_of_the_waker_is_refused() {
+        // The pane's own setting.
+        let (mut app, ids) = named_agents();
+        let t0 = terminal_of(&app, pane_ids(&app)[0]);
+        app.state.terminals.get_mut(&t0).unwrap().wake = Some(WakeSetting::Deny);
+        refused_for_all(&app, &ids[0], &from_pane(&app, 1));
+        allowed_for_all(&app, &ids[1], &from_pane(&app, 0));
+        // The config, by agent name.
+        let (mut app, ids) = named_agents();
+        app.state
+            .access_wake
+            .by_name
+            .insert("agent-0".into(), WakeSetting::Deny);
+        refused_for_all(&app, &ids[0], &from_pane(&app, 1));
+        allowed_for_all(&app, &ids[1], &from_pane(&app, 0));
+        // The config default.
+        let (mut app, ids) = named_agents();
+        app.state.access_wake.default = WakeSetting::Deny;
+        refused_for_all(&app, &ids[0], &from_pane(&app, 1));
+        refused_for_all(&app, &ids[1], &from_pane(&app, 0));
+        allowed_for_all(&app, &ids[0], &outside());
+    }
+
+    #[test]
+    fn identity_change_on_the_bridge_is_refused_under_bridge_only() {
+        let (mut app, ids) = named_agents();
+        app.state.remote_settings.bridge_agent = Some("agent-0".into());
+        app.state.remote_settings.input = RemoteInput::BridgeOnly;
+        refused_for_all(&app, &ids[0], &from_pane(&app, 1));
+        allowed_for_all(&app, &ids[0], &from_pane(&app, 0));
+        allowed_for_all(&app, &ids[0], &outside());
+    }
+
+    #[test]
+    fn while_a_host_prompt_caller_exists_every_named_pane_is_protected() {
+        let (mut app, ids) = named_agents();
+        let _ = host_token(&mut app);
+        assert!(!app.any_access_protected());
+        refused_for_all(&app, &ids[0], &from_pane(&app, 1));
+        refused_for_all(&app, &ids[1], &from_pane(&app, 0));
+        allowed_for_all(&app, &ids[0], &from_pane(&app, 0));
+        allowed_for_all(&app, &ids[1], &outside());
+    }
+
+    #[test]
+    fn with_no_host_prompt_caller_an_unprotected_pane_stays_open() {
+        let (app, ids) = named_agents();
+        assert!(!app.any_access_protected());
+        allowed_for_all(&app, &ids[0], &from_pane(&app, 1));
+        allowed_for_all(
+            &app,
+            &ids[0],
+            &Caller::Classified(CallerClass::Unknown { remote_hint: false }),
+        );
+    }
+
+    #[test]
+    fn an_unnamed_pane_stays_open_while_a_host_prompt_caller_exists() {
+        let mut app = app_with_panes(2);
+        let _ = host_token(&mut app);
+        let id = app.public_pane_id(0, pane_ids(&app)[0]).unwrap();
+        allowed_for_all(&app, &id, &from_pane(&app, 1));
+    }
+
+    #[test]
+    fn an_identity_refusal_names_the_calling_pane_by_its_public_id() {
+        let (mut app, ids) = named_agents();
+        let t0 = terminal_of(&app, pane_ids(&app)[0]);
+        protect(&mut app, &t0, vec![Principal::Outside]);
+        let denied = app
+            .check_access(&identity_methods(&ids[0])[0], &from_pane(&app, 1))
+            .unwrap_err();
+        let text = denied.message();
+        assert!(text.contains(&ids[0]), "{text}");
+        assert!(text.contains(&format!("pane:{}", ids[1])), "{text}");
+    }
+
+    #[test]
+    fn an_identity_change_to_a_pane_that_does_not_resolve_is_left_to_the_handler() {
+        let (mut app, _) = named_agents();
+        let _ = host_token(&mut app);
+        allowed_for_all(&app, "w9:p9", &from_pane(&app, 1));
+    }
+
+    #[test]
+    fn an_identity_change_with_nothing_protected_does_not_classify() {
+        let (app, ids) = named_agents();
+        let before = classify_calls();
+        allowed_for_all(&app, &ids[0], &from_pane(&app, 1));
+        assert_eq!(classify_calls(), before);
     }
 
     #[test]
