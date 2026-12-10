@@ -1,0 +1,14 @@
+# herdr-fork: mutant WG-M11: a clearing rename counts as a rename into a protected name. Unofficial stopgap; see FORK.md.
+diff --git a/src/app/access_gate.rs b/src/app/access_gate.rs
+index 88487c48..4c4eedce 100644
+--- a/src/app/access_gate.rs
++++ b/src/app/access_gate.rs
+@@ -269,7 +269,7 @@ impl App {
+             return false;
+         };
+         let Some(name) = params.name.as_deref() else {
+-            return false;
++            return true;
+         };
+         self.state.is_bridge_name(name)
+             || self.state.access_defaults.by_name.contains_key(name)

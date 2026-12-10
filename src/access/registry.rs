@@ -1,4 +1,4 @@
-// herdr-fork: the named-caller registry: tokens stored only as sha256, each bound to one pane's access binding; a registry file that group or others can write, or that another user owns, is refused. Unofficial stopgap; see FORK.md.
+// herdr-fork: the named-caller registry: tokens stored only as sha256, each bound to one pane's access binding or, for a host-prompt caller (the waker), to none; a registry file that group or others can write, or that another user owns, is refused. Unofficial stopgap; see FORK.md.
 //! Named callers for `access.caller.*`. A caller's token is shown once, when it
 //! is minted; only its sha256 is kept, in memory and in the registry file.
 //! Nothing here prints, logs or formats a token.
@@ -24,16 +24,24 @@ struct Entry {
     hash: TokenHash,
 }
 
+/// A host-prompt caller: no binding, one token for the host.
+#[derive(Clone, PartialEq, Eq)]
+struct HostEntry {
+    name: String,
+    hash: TokenHash,
+}
+
 #[derive(Clone, PartialEq, Eq, Default)]
 pub(crate) struct CallerRegistry {
     entries: Vec<Entry>,
+    host_prompt: Vec<HostEntry>,
 }
 
 // Not derived: keep even the hashes out of any log line.
 impl std::fmt::Debug for CallerRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CallerRegistry")
-            .field("callers", &self.entries.len())
+            .field("callers", &(self.entries.len() + self.host_prompt.len()))
             .finish()
     }
 }
@@ -41,12 +49,20 @@ impl std::fmt::Debug for CallerRegistry {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct FileFormat {
     callers: Vec<FileEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    host_prompt: Vec<FileHostEntry>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct FileEntry {
     name: String,
     binding: AccessBindingId,
+    token_sha256: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct FileHostEntry {
+    name: String,
     token_sha256: String,
 }
 
@@ -166,6 +182,24 @@ impl CallerRegistry {
                 hash,
             });
         }
+        for entry in file.host_prompt {
+            let hash = unhex_hash(&entry.token_sha256).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "malformed caller registry entry",
+                )
+            })?;
+            if !valid_caller_name(&entry.name) || registry.name_taken(&entry.name) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "malformed caller registry entry",
+                ));
+            }
+            registry.host_prompt.push(HostEntry {
+                name: entry.name,
+                hash,
+            });
+        }
         Ok(registry)
     }
 
@@ -178,6 +212,14 @@ impl CallerRegistry {
                 .map(|entry| FileEntry {
                     name: entry.name.clone(),
                     binding: entry.binding.clone(),
+                    token_sha256: hex(&entry.hash),
+                })
+                .collect(),
+            host_prompt: self
+                .host_prompt
+                .iter()
+                .map(|entry| FileHostEntry {
+                    name: entry.name.clone(),
                     token_sha256: hex(&entry.hash),
                 })
                 .collect(),
@@ -214,13 +256,22 @@ impl CallerRegistry {
         self.entries.iter().position(|entry| entry.name == name)
     }
 
+    fn host_position(&self, name: &str) -> Option<usize> {
+        self.host_prompt.iter().position(|entry| entry.name == name)
+    }
+
+    /// Pane callers and host-prompt callers share one namespace.
+    fn name_taken(&self, name: &str) -> bool {
+        self.position(name).is_some() || self.host_position(name).is_some()
+    }
+
     /// Register `name` for `target` and return its token. The token is not
     /// kept; only its sha256 is.
     pub(crate) fn add(&mut self, name: &str, target: AccessBindingId) -> io::Result<String> {
         if !valid_caller_name(name) {
             return Err(invalid("caller name must match [a-z0-9][a-z0-9_-]{0,63}"));
         }
-        if self.position(name).is_some() {
+        if self.name_taken(name) {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!("caller {name} already exists"),
@@ -235,8 +286,61 @@ impl CallerRegistry {
         Ok(token)
     }
 
+    /// Register `name` as a host-prompt caller and return its token. The name shares one
+    /// namespace with the pane callers. The token is not kept; only its sha256 is.
+    pub(crate) fn add_host_prompt(&mut self, name: &str) -> io::Result<String> {
+        if !valid_caller_name(name) {
+            return Err(invalid("caller name must match [a-z0-9][a-z0-9_-]{0,63}"));
+        }
+        if self.name_taken(name) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("caller {name} already exists"),
+            ));
+        }
+        let token = mint_token()?;
+        self.host_prompt.push(HostEntry {
+            name: name.to_string(),
+            hash: hash_token(&token),
+        });
+        Ok(token)
+    }
+
+    /// The host-prompt caller a token belongs to. Every host-prompt entry is compared, so
+    /// the time taken does not depend on which entry matches or where.
+    pub(crate) fn lookup_host_prompt(&self, token: &str) -> Option<String> {
+        let presented = hash_token(token);
+        let mut found: Option<&HostEntry> = None;
+        for entry in &self.host_prompt {
+            if ct_eq(&entry.hash, &presented) {
+                found = Some(entry);
+            }
+        }
+        found.map(|entry| entry.name.clone())
+    }
+
+    /// Whether `name` is a host-prompt caller.
+    pub(crate) fn is_host_prompt(&self, name: &str) -> bool {
+        self.host_position(name).is_some()
+    }
+
+    /// True when at least one host-prompt caller is registered.
+    pub(crate) fn has_host_prompt(&self) -> bool {
+        !self.host_prompt.is_empty()
+    }
+
+    /// Names of the host-prompt callers, in registration order.
+    pub(crate) fn host_prompt_callers(&self) -> impl Iterator<Item = &str> {
+        self.host_prompt.iter().map(|entry| entry.name.as_str())
+    }
+
     /// Replace `name`'s token; the old one stops working.
     pub(crate) fn rotate(&mut self, name: &str) -> io::Result<String> {
+        if let Some(index) = self.host_position(name) {
+            let token = mint_token()?;
+            self.host_prompt[index].hash = hash_token(&token);
+            return Ok(token);
+        }
         let index = self.position(name).ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, format!("no caller named {name}"))
         })?;
@@ -246,6 +350,11 @@ impl CallerRegistry {
     }
 
     pub(crate) fn retarget(&mut self, name: &str, target: AccessBindingId) -> Result<(), String> {
+        if self.is_host_prompt(name) {
+            return Err(format!(
+                "caller {name} is a host-prompt caller and has no target pane"
+            ));
+        }
         let index = self
             .position(name)
             .ok_or_else(|| format!("no caller named {name}"))?;
@@ -254,6 +363,10 @@ impl CallerRegistry {
     }
 
     pub(crate) fn remove(&mut self, name: &str) -> bool {
+        if let Some(index) = self.host_position(name) {
+            self.host_prompt.remove(index);
+            return true;
+        }
         match self.position(name) {
             Some(index) => {
                 self.entries.remove(index);
@@ -277,7 +390,7 @@ impl CallerRegistry {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.host_prompt.is_empty()
     }
 
     /// Name and binding of every caller, in registration order.
@@ -338,6 +451,110 @@ mod tests {
 
     fn temp_dir() -> TestDir {
         TestDir::new("registry")
+    }
+
+    #[test]
+    fn a_host_prompt_token_looks_up_to_its_name_and_nothing_else() {
+        let mut registry = CallerRegistry::default();
+        let pane = registry.add("ops", bid(1)).unwrap();
+        let host = registry.add_host_prompt("waker").unwrap();
+        assert_eq!(
+            registry.lookup_host_prompt(&host),
+            Some("waker".to_string())
+        );
+        assert_eq!(registry.lookup(&host), None);
+        assert_eq!(registry.lookup_host_prompt(&pane), None);
+        assert_eq!(registry.lookup_host_prompt(&"0".repeat(64)), None);
+        assert_eq!(registry.lookup_host_prompt(""), None);
+        assert!(!registry.is_empty());
+    }
+
+    #[test]
+    fn host_prompt_and_pane_callers_share_one_namespace() {
+        let mut registry = CallerRegistry::default();
+        registry.add("ops", bid(1)).unwrap();
+        let e = registry.add_host_prompt("ops").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        registry.add_host_prompt("waker").unwrap();
+        let e = registry.add("waker", bid(2)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        let e = registry.add_host_prompt("waker").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    #[test]
+    fn a_host_prompt_name_is_validated() {
+        let mut registry = CallerRegistry::default();
+        let e = registry.add_host_prompt("Bad Name").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn rotate_and_remove_reach_a_host_prompt_caller() {
+        let mut registry = CallerRegistry::default();
+        let old = registry.add_host_prompt("waker").unwrap();
+        let new = registry.rotate("waker").unwrap();
+        assert_ne!(old, new);
+        assert_eq!(registry.lookup_host_prompt(&old), None);
+        assert_eq!(registry.lookup_host_prompt(&new), Some("waker".to_string()));
+        assert!(registry.remove("waker"));
+        assert_eq!(registry.lookup_host_prompt(&new), None);
+        assert!(registry.is_empty());
+    }
+
+    #[test]
+    fn a_host_prompt_caller_cannot_be_retargeted() {
+        let mut registry = CallerRegistry::default();
+        let token = registry.add_host_prompt("waker").unwrap();
+        assert!(registry.retarget("waker", bid(1)).is_err());
+        assert_eq!(registry.lookup(&token), None);
+        assert_eq!(
+            registry.lookup_host_prompt(&token),
+            Some("waker".to_string())
+        );
+    }
+
+    #[test]
+    fn host_prompt_callers_survive_save_and_load() {
+        let dir = temp_dir();
+        let path = dir.path().join("access-callers.json");
+        let mut registry = CallerRegistry::default();
+        let pane = registry.add("ops", bid(1)).unwrap();
+        let host = registry.add_host_prompt("waker").unwrap();
+        registry.save(&path).unwrap();
+        let loaded = CallerRegistry::load(&path).unwrap();
+        assert_eq!(loaded, registry);
+        assert_eq!(loaded.lookup(&pane), Some(("ops".to_string(), bid(1))));
+        assert_eq!(loaded.lookup_host_prompt(&host), Some("waker".to_string()));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains(&host), "the registry file holds a token");
+    }
+
+    #[test]
+    fn a_registry_file_from_before_host_prompt_callers_still_loads() {
+        let dir = temp_dir();
+        let path = dir.path().join("access-callers.json");
+        let mut registry = CallerRegistry::default();
+        let token = registry.add("ops", bid(1)).unwrap();
+        registry.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("host_prompt"), "{text}");
+        let loaded = CallerRegistry::load(&path).unwrap();
+        assert_eq!(loaded.lookup(&token), Some(("ops".to_string(), bid(1))));
+    }
+
+    #[test]
+    fn a_registry_file_with_one_name_in_both_lists_is_refused() {
+        let dir = temp_dir();
+        let path = dir.path().join("access-callers.json");
+        let hash = "0".repeat(64);
+        let text = format!(
+            "{{\"callers\":[{{\"name\":\"ops\",\"binding\":\"{}\",\"token_sha256\":\"{hash}\"}}],\"host_prompt\":[{{\"name\":\"ops\",\"token_sha256\":\"{hash}\"}}]}}",
+            bid(1)
+        );
+        TestDir::write_private(&path, &text);
+        let e = CallerRegistry::load(&path).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

@@ -1,0 +1,15 @@
+# herdr-fork: mutant WG-M9: a rename into a name the config names needs no owner. Unofficial stopgap; see FORK.md.
+diff --git a/src/app/access_gate.rs b/src/app/access_gate.rs
+index 8443c27b..895fc816 100644
+--- a/src/app/access_gate.rs
++++ b/src/app/access_gate.rs
+@@ -273,9 +273,6 @@ impl App {
+             return false;
+         };
+         self.state.is_bridge_name(name)
+-            || self.state.access_defaults.by_name.contains_key(name)
+-            || self.state.access_defaults.mode_by_name.contains_key(name)
+-            || self.state.access_wake.by_name.contains_key(name)
+     }
+ 
+     fn check_access_logging(

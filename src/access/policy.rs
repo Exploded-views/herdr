@@ -204,6 +204,85 @@ pub(crate) fn parse_input_mode(text: &str) -> Result<InputMode, String> {
     }
 }
 
+/// Whether a host-prompt caller (the waker) may prompt this pane. `deny` is the pane's opt-out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum WakeSetting {
+    #[default]
+    Allow,
+    Deny,
+}
+
+/// What the gate knows about the pane a host-prompt caller targets.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HostPromptPane<'a> {
+    pub agent_name: Option<&'a str>,
+    pub blocked: bool,
+    pub wake: WakeSetting,
+    pub is_bridge: bool,
+}
+
+/// The whole rule for a host-prompt caller. `is_prompt` is true only for `agent.prompt`;
+/// `pane` is the target pane's state for an Input or PaneControl target. It admits an
+/// `agent.prompt` into a pane with an agent name, from this host (not over ssh), when the
+/// agent is not Blocked, the pane has not opted out (`wake = deny`) and the pane is not this
+/// node's bridge. The pane's allow-list and input mode are not consulted: passing them is
+/// the grant. Reads (`Open`) pass as for any caller; everything else is refused.
+pub(crate) fn decide_host_prompt(
+    target: &GateTarget,
+    is_prompt: bool,
+    pane: Option<HostPromptPane<'_>>,
+    caller: &CallerClass,
+) -> Result<(), AccessDenied> {
+    let local_host_prompt = matches!(caller, CallerClass::HostPrompt { via_ssh: false, .. });
+    match target {
+        GateTarget::Open => Ok(()),
+        GateTarget::AccessAdmin => Err(control_denied("server", caller)),
+        GateTarget::PaneControl { label, .. } => Err(control_denied(label, caller)),
+        GateTarget::Input { label, .. } => {
+            let admitted = local_host_prompt
+                && is_prompt
+                && pane.is_some_and(|pane| {
+                    pane.agent_name.is_some()
+                        && !pane.blocked
+                        && pane.wake == WakeSetting::Allow
+                        && !pane.is_bridge
+                });
+            if admitted {
+                Ok(())
+            } else {
+                Err(input_denied(label, caller))
+            }
+        }
+    }
+}
+
+impl WakeSetting {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            WakeSetting::Allow => "allow",
+            WakeSetting::Deny => "deny",
+        }
+    }
+}
+
+/// Parse a wake setting from its config or wire text.
+pub(crate) fn parse_wake(text: &str) -> Result<WakeSetting, String> {
+    match text {
+        "allow" => Ok(WakeSetting::Allow),
+        "deny" => Ok(WakeSetting::Deny),
+        _ => Err("unknown wake setting; use \"allow\" or \"deny\"".to_string()),
+    }
+}
+
+/// `[access.default] wake` and `[access.<name>] wake`: whether a host-prompt caller (the
+/// waker) may prompt a pane, by agent name, with a default. Read once at startup.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct WakeDefaults {
+    pub default: WakeSetting,
+    pub by_name: std::collections::BTreeMap<String, WakeSetting>,
+}
+
 /// `[access] remote_owner_tui`: whether the owner's remote TUI may still type
 /// into protected panes when remote input is bridge-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -228,6 +307,13 @@ pub(crate) enum CallerClass {
     Caller {
         name: String,
         target: AccessBindingId,
+        via_ssh: bool,
+    },
+    /// A host-prompt caller (the waker): one token for this host, `agent.prompt` only, into a
+    /// named agent pane that has not opted out. It passes the pane's allow-list and human-only
+    /// mode; it is never admin. Judged by `decide_host_prompt`, never by `decide`.
+    HostPrompt {
+        name: String,
         via_ssh: bool,
     },
 }
@@ -364,6 +450,7 @@ fn from_text(caller: &CallerClass) -> String {
         CallerClass::Unknown { .. } => "unknown".to_string(),
         CallerClass::Remote => "remote".to_string(),
         CallerClass::Caller { name, .. } => format!("caller:{name}"),
+        CallerClass::HostPrompt { name, .. } => format!("caller:{name}"),
     }
 }
 
@@ -378,6 +465,29 @@ fn control_denied(label: &str, caller: &CallerClass) -> AccessDenied {
     AccessDenied::Control {
         label: label.to_string(),
         from: from_text(caller),
+    }
+}
+
+/// An identity change (`agent.rename`, `pane.report_*`, `pane.clear_agent_authority`) aimed
+/// at a protected pane. Allowed from the pane itself, from outside (over ssh too), and from a
+/// named caller bound to this pane's binding; refused from every other class. The caller
+/// decides "protected"; this decides who may change it.
+pub(crate) fn decide_identity_change(
+    label: &str,
+    terminal: &TerminalId,
+    binding: Option<&AccessBindingId>,
+    caller: &CallerClass,
+) -> Result<(), AccessDenied> {
+    let owner = match caller {
+        CallerClass::Pane(own) => own == terminal,
+        CallerClass::Outside { .. } => true,
+        CallerClass::Caller { target, .. } => binding == Some(target),
+        CallerClass::Unknown { .. } | CallerClass::Remote | CallerClass::HostPrompt { .. } => false,
+    };
+    if owner {
+        Ok(())
+    } else {
+        Err(control_denied(label, caller))
     }
 }
 
@@ -404,6 +514,7 @@ pub(crate) fn decide(
                         | CallerClass::Unknown { remote_hint: true }
                         | CallerClass::Outside { via_ssh: true }
                         | CallerClass::Caller { via_ssh: true, .. }
+                        | CallerClass::HostPrompt { via_ssh: true, .. }
                 );
                 let on_own_binding = matches!(
                     (caller, policy),
@@ -416,6 +527,10 @@ pub(crate) fn decide(
                         bridge_binding: remote.bridge_binding.clone(),
                     });
                 }
+            }
+            // A host-prompt caller is judged by `decide_host_prompt` only.
+            if matches!(caller, CallerClass::HostPrompt { .. }) {
+                return Err(input_denied(label, caller));
             }
             // Rule 2: a caller token is confined to its own binding.
             if let CallerClass::Caller { target, .. } = caller {
@@ -442,6 +557,9 @@ pub(crate) fn decide(
             policy,
             terminal: _,
         } => {
+            if matches!(caller, CallerClass::HostPrompt { .. }) {
+                return Err(control_denied(label, caller));
+            }
             // Rule 2.
             if let CallerClass::Caller { target, .. } = caller {
                 return if matches!(policy, Some(p) if p.binding == *target) {
@@ -537,6 +655,172 @@ mod tests {
             CallerClass::Remote,
             caller("a", 1),
         ]
+    }
+
+    fn caller_principal(name: &str) -> Principal {
+        Principal::Caller(name.to_string())
+    }
+    fn hp(via_ssh: bool) -> CallerClass {
+        CallerClass::HostPrompt {
+            name: "waker".to_string(),
+            via_ssh,
+        }
+    }
+    fn hp_pane(agent_name: Option<&str>) -> HostPromptPane<'_> {
+        HostPromptPane {
+            agent_name,
+            blocked: false,
+            wake: WakeSetting::Allow,
+            is_bridge: false,
+        }
+    }
+    fn dh(
+        t: &GateTarget,
+        is_prompt: bool,
+        pane: Option<HostPromptPane<'_>>,
+        c: &CallerClass,
+    ) -> Result<(), AccessDenied> {
+        decide_host_prompt(t, is_prompt, pane, c)
+    }
+
+    #[test]
+    fn host_prompt_prompts_a_named_pane_whatever_its_allow_list() {
+        let t = TerminalId::alloc();
+        let none = pol(1, vec![Principal::None]);
+        let other = pol(2, vec![caller_principal("ops")]);
+        for policy in [None, Some(&none), Some(&other)] {
+            assert!(
+                dh(
+                    &input(&t, policy),
+                    true,
+                    Some(hp_pane(Some("worker"))),
+                    &hp(false)
+                )
+                .is_ok(),
+                "{policy:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn host_prompt_refuses_an_unnamed_pane() {
+        let t = TerminalId::alloc();
+        assert!(dh(&input(&t, None), true, Some(hp_pane(None)), &hp(false)).is_err());
+    }
+
+    #[test]
+    fn host_prompt_refuses_a_target_with_no_pane_state() {
+        let t = TerminalId::alloc();
+        assert!(dh(&input(&t, None), true, None, &hp(false)).is_err());
+    }
+
+    #[test]
+    fn host_prompt_refuses_anything_but_a_prompt() {
+        let t = TerminalId::alloc();
+        let pane = Some(hp_pane(Some("worker")));
+        assert!(dh(&input(&t, None), false, pane, &hp(false)).is_err());
+        assert!(dh(&control(&t, None), false, pane, &hp(false)).is_err());
+        assert!(dh(&control(&t, None), true, pane, &hp(false)).is_err());
+    }
+
+    #[test]
+    fn host_prompt_is_never_admin() {
+        assert!(dh(&GateTarget::AccessAdmin, false, None, &hp(false)).is_err());
+        assert!(dh(&GateTarget::AccessAdmin, true, None, &hp(false)).is_err());
+    }
+
+    #[test]
+    fn host_prompt_reads_like_any_caller() {
+        assert!(dh(&GateTarget::Open, false, None, &hp(false)).is_ok());
+    }
+
+    #[test]
+    fn host_prompt_refuses_over_ssh() {
+        let t = TerminalId::alloc();
+        assert!(dh(
+            &input(&t, None),
+            true,
+            Some(hp_pane(Some("worker"))),
+            &hp(true)
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn host_prompt_refuses_a_blocked_agent() {
+        let t = TerminalId::alloc();
+        let pane = HostPromptPane {
+            blocked: true,
+            ..hp_pane(Some("worker"))
+        };
+        assert!(dh(&input(&t, None), true, Some(pane), &hp(false)).is_err());
+    }
+
+    #[test]
+    fn host_prompt_refuses_a_pane_that_opted_out() {
+        let t = TerminalId::alloc();
+        let pane = HostPromptPane {
+            wake: WakeSetting::Deny,
+            ..hp_pane(Some("worker"))
+        };
+        assert!(dh(&input(&t, None), true, Some(pane), &hp(false)).is_err());
+    }
+
+    #[test]
+    fn host_prompt_refuses_the_bridge() {
+        let t = TerminalId::alloc();
+        let pane = HostPromptPane {
+            is_bridge: true,
+            ..hp_pane(Some("bridge"))
+        };
+        assert!(dh(&input(&t, None), true, Some(pane), &hp(false)).is_err());
+    }
+
+    #[test]
+    fn host_prompt_refusal_names_the_caller() {
+        let t = TerminalId::alloc();
+        let e = dh(&input(&t, None), true, Some(hp_pane(None)), &hp(false)).unwrap_err();
+        assert!(e.message().contains("caller:waker"), "{}", e.message());
+    }
+
+    #[test]
+    fn host_prompt_is_a_remote_origin_under_bridge_only_when_over_ssh() {
+        let t = TerminalId::alloc();
+        let rs = RemoteSettings {
+            input: RemoteInput::BridgeOnly,
+            ..RemoteSettings::default()
+        };
+        assert!(matches!(
+            decide(&input(&t, None), &hp(true), &rs),
+            Err(AccessDenied::Remote { .. })
+        ));
+    }
+
+    #[test]
+    fn wake_setting_defaults_to_allow() {
+        assert_eq!(WakeSetting::default(), WakeSetting::Allow);
+    }
+
+    #[test]
+    fn decide_never_admits_a_host_prompt_caller() {
+        let t = TerminalId::alloc();
+        let open = pol(1, vec![Principal::Outside]);
+        for (i, target) in [
+            input(&t, None),
+            input(&t, Some(&open)),
+            control(&t, None),
+            control(&t, Some(&open)),
+            GateTarget::AccessAdmin,
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(
+                d(target, &hp(false)).is_err(),
+                "target {i} admitted a host prompt caller"
+            );
+        }
+        assert!(d(&GateTarget::Open, &hp(false)).is_ok());
     }
 
     #[test]

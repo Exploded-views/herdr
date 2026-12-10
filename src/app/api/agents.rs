@@ -1361,6 +1361,7 @@ mod tests {
                     pane_id: rig.panes[pane].clone(),
                     accept_from: None,
                     input_mode: Some(mode.into()),
+                    wake: None,
                 }),
             });
             serde_json::from_str(&response).unwrap()

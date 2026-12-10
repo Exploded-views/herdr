@@ -6,7 +6,13 @@ pub struct AccessCallerAddParams {
     /// Caller name: `[a-z0-9][a-z0-9_-]{0,63}`.
     pub name: String,
     /// Public id of the pane the caller may send input to. The pane must hold an access policy.
+    /// Empty for a host-prompt caller.
+    #[serde(default)]
     pub target_pane: String,
+    /// A host-prompt caller (the waker): `agent.prompt` only, into any named agent pane on
+    /// this host that has not opted out (`wake = deny`). Takes no `target_pane`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host_prompt: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -35,6 +41,10 @@ pub struct AccessPaneSetParams {
     /// outside client. `flag` is not available in v1. Omit it to leave the mode as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_mode: Option<String>,
+    /// Whether the host-prompt caller (the waker) may prompt this pane: `allow` or `deny`.
+    /// Omit it to leave the pane's setting as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

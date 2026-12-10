@@ -1292,6 +1292,7 @@ fn set_mode_request(pane: &str, mode: &str) -> crate::api::schema::Request {
                 pane_id: pane.into(),
                 accept_from: None,
                 input_mode: Some(mode.into()),
+                wake: None,
             },
         ),
     }
@@ -2046,4 +2047,176 @@ async fn a_pending_human_only_mark_completes_for_the_same_agent() {
     assert!(t.input_mode_set_explicitly);
     assert_eq!(t.input_mode, InputMode::HumanOnly);
     assert_eq!(t.input_mode_mark_session, Some(process_key(4242)));
+}
+
+#[test]
+fn wake_is_read_from_the_default_and_named_sections() {
+    use crate::access::policy::WakeSetting;
+    let resolved =
+        config_from("[access.default]\nwake = \"deny\"\n[access.worker]\nwake = \"allow\"\n")
+            .access
+            .resolve();
+    assert_eq!(resolved.wake.default, WakeSetting::Deny);
+    assert_eq!(
+        resolved.wake.by_name.get("worker"),
+        Some(&WakeSetting::Allow)
+    );
+    assert!(
+        resolved.diagnostics.is_empty(),
+        "{:?}",
+        resolved.diagnostics
+    );
+}
+
+#[test]
+fn an_unreadable_wake_fails_closed_with_a_diagnostic() {
+    use crate::access::policy::WakeSetting;
+    let resolved = config_from("[access.worker]\nwake = \"maybe\"\n")
+        .access
+        .resolve();
+    assert_eq!(
+        resolved.wake.by_name.get("worker"),
+        Some(&WakeSetting::Deny)
+    );
+    assert!(
+        resolved
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("access.worker.wake")),
+        "{:?}",
+        resolved.diagnostics
+    );
+}
+
+#[test]
+fn a_wake_only_section_binds_no_policy() {
+    let resolved =
+        config_from("[access.default]\nwake = \"deny\"\n[access.worker]\nwake = \"deny\"\n")
+            .access
+            .resolve();
+    assert_eq!(resolved.defaults.default, None);
+    assert!(!resolved.defaults.by_name.contains_key("worker"));
+    assert!(
+        resolved.diagnostics.is_empty(),
+        "{:?}",
+        resolved.diagnostics
+    );
+}
+
+// Mirrors `input_mode_defaults_any_and_persists` (round trip) and
+// `malformed_pane_access_restores_that_pane_closed` (JSON edited, restore).
+#[tokio::test]
+async fn a_pane_wake_setting_survives_a_snapshot_round_trip() {
+    use crate::access::policy::WakeSetting;
+    let (mut state, _pane, terminal) = state_with_pane();
+    state.terminals.get_mut(&terminal).unwrap().cwd = std::env::current_dir().unwrap();
+    // No own setting writes nothing.
+    let json = serde_json::to_string(&snapshot_of(&state)).unwrap();
+    assert!(!json.contains("\"wake\""), "{json}");
+    state.terminals.get_mut(&terminal).unwrap().wake = Some(WakeSetting::Deny);
+    let json = serde_json::to_string(&snapshot_of(&state)).unwrap();
+    assert!(json.contains("\"wake\":\"deny\""), "{json}");
+    let snapshot: SessionSnapshot = serde_json::from_str(&json).unwrap();
+    assert!(restore_terminals(&snapshot)
+        .values()
+        .all(|t| t.wake == Some(WakeSetting::Deny)));
+}
+
+#[tokio::test]
+async fn a_saved_pane_without_wake_restores_with_none() {
+    let json = snapshot_json_with_two_policies();
+    let snapshot: SessionSnapshot = serde_json::from_value(json).unwrap();
+    assert!(restore_terminals(&snapshot)
+        .values()
+        .all(|t| t.wake.is_none()));
+}
+
+#[tokio::test]
+async fn a_malformed_saved_wake_restores_deny_and_keeps_the_session() {
+    use crate::access::policy::WakeSetting;
+    let mut json = snapshot_json_with_two_policies();
+    let pane = json["workspaces"][0]["tabs"][0]["panes"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .next()
+        .unwrap();
+    pane["wake"] = serde_json::json!("maybe");
+    let snapshot: SessionSnapshot = serde_json::from_value(json)
+        .unwrap_or_else(|err| panic!("the session must still parse: {err}"));
+    // Only the edited pane carries the malformed value; it must restore as deny.
+    assert!(restore_terminals(&snapshot)
+        .values()
+        .any(|t| t.wake == Some(WakeSetting::Deny)));
+}
+
+#[test]
+fn a_wake_that_is_not_a_string_fails_closed_and_keeps_the_section() {
+    use crate::access::policy::WakeSetting;
+    let resolved = config_from(
+        "[access.worker]\naccept_from = [\"outside\"]\nwake = false\n[access.default]\nwake = 0\n",
+    )
+    .access
+    .resolve();
+    assert_eq!(
+        resolved.wake.by_name.get("worker"),
+        Some(&WakeSetting::Deny)
+    );
+    assert_eq!(resolved.wake.default, WakeSetting::Deny);
+    // The section is still read: its accept_from binds.
+    assert!(
+        resolved.defaults.by_name.contains_key("worker"),
+        "{:?}",
+        resolved.diagnostics
+    );
+    for place in ["access.worker.wake", "access.default.wake"] {
+        assert!(
+            resolved.diagnostics.iter().any(|d| d.contains(place)),
+            "{place}: {:?}",
+            resolved.diagnostics
+        );
+    }
+    assert!(
+        !resolved
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("section skipped")),
+        "{:?}",
+        resolved.diagnostics
+    );
+}
+
+#[test]
+fn a_skipped_section_that_holds_a_wake_key_fails_closed() {
+    use crate::access::policy::WakeSetting;
+    let resolved = config_from(
+        "[access.worker]\naccept_from = \"outside\"\nwake = \"allow\"\n[access.default]\ninput_mode = 1\nwake = \"allow\"\n",
+    )
+    .access
+    .resolve();
+    assert_eq!(
+        resolved.wake.by_name.get("worker"),
+        Some(&WakeSetting::Deny)
+    );
+    assert_eq!(resolved.wake.default, WakeSetting::Deny);
+    for place in ["access.worker", "access.default"] {
+        assert!(
+            resolved
+                .diagnostics
+                .iter()
+                .any(|d| d.contains(place) && d.contains("wake") && d.contains("deny")),
+            "{place}: {:?}",
+            resolved.diagnostics
+        );
+    }
+}
+
+#[test]
+fn a_skipped_section_without_a_wake_key_leaves_wake_alone() {
+    use crate::access::policy::WakeSetting;
+    let resolved = config_from("[access.worker]\naccept_from = \"outside\"\n")
+        .access
+        .resolve();
+    assert_eq!(resolved.wake.by_name.get("worker"), None);
+    assert_eq!(resolved.wake.default, WakeSetting::Allow);
 }

@@ -125,6 +125,7 @@ impl App {
             CallerClass::Outside { via_ssh: true } => (LoggedClass::OutsideSsh, None),
             CallerClass::Remote => (LoggedClass::Remote, None),
             CallerClass::Caller { name, .. } => (LoggedClass::Caller, Some(name.clone())),
+            CallerClass::HostPrompt { name, .. } => (LoggedClass::Caller, Some(name.clone())),
             CallerClass::Unknown { .. } => (LoggedClass::Unknown, None),
         };
         let host = match caller {
@@ -135,7 +136,8 @@ impl App {
             Caller::Classified(class) => match class {
                 CallerClass::Remote => "remote-stamp",
                 CallerClass::Outside { via_ssh: true }
-                | CallerClass::Caller { via_ssh: true, .. } => "ssh",
+                | CallerClass::Caller { via_ssh: true, .. }
+                | CallerClass::HostPrompt { via_ssh: true, .. } => "ssh",
                 _ => "local",
             },
         };

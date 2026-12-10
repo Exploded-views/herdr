@@ -1230,18 +1230,22 @@
       "$defs": {
         "AccessCallerAddParams": {
           "properties": {
+            "host_prompt": {
+              "description": "A host-prompt caller (the waker): `agent.prompt` only, into any named agent pane on\nthis host that has not opted out (`wake = deny`). Takes no `target_pane`.",
+              "type": "boolean"
+            },
             "name": {
               "description": "Caller name: `[a-z0-9][a-z0-9_-]{0,63}`.",
               "type": "string"
             },
             "target_pane": {
-              "description": "Public id of the pane the caller may send input to. The pane must hold an access policy.",
+              "default": "",
+              "description": "Public id of the pane the caller may send input to. The pane must hold an access policy.\nEmpty for a host-prompt caller.",
               "type": "string"
             }
           },
           "required": [
-            "name",
-            "target_pane"
+            "name"
           ],
           "type": "object"
         },
@@ -1319,6 +1323,13 @@
             "pane_id": {
               "description": "Public id of the pane whose policy is set.",
               "type": "string"
+            },
+            "wake": {
+              "description": "Whether the host-prompt caller (the waker) may prompt this pane: `allow` or `deny`.\nOmit it to leave the pane's setting as it is.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -9662,6 +9673,15 @@
                 "type": {
                   "const": "access_policy",
                   "type": "string"
+                },
+                "wake": {
+                  "default": "allow",
+                  "description": "`allow` or `deny`: whether the host-prompt caller (the waker) may prompt the pane,\nas decided now (the pane's own setting, else the config).",
+                  "type": "string"
+                },
+                "wake_explicit": {
+                  "description": "True when the pane's own setting decides, not the config.",
+                  "type": "boolean"
                 }
               },
               "required": [

@@ -1,0 +1,15 @@
+# herdr-fork: mutant WG-M8: a rename into the bridge name needs no owner. Unofficial stopgap; see FORK.md.
+diff --git a/src/app/access_gate.rs b/src/app/access_gate.rs
+index 8443c27b..68af4d75 100644
+--- a/src/app/access_gate.rs
++++ b/src/app/access_gate.rs
+@@ -272,8 +272,7 @@ impl App {
+         let Some(name) = params.name.as_deref() else {
+             return false;
+         };
+-        self.state.is_bridge_name(name)
+-            || self.state.access_defaults.by_name.contains_key(name)
++        self.state.access_defaults.by_name.contains_key(name)
+             || self.state.access_defaults.mode_by_name.contains_key(name)
+             || self.state.access_wake.by_name.contains_key(name)
+     }

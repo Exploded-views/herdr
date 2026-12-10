@@ -251,3 +251,25 @@ impl AppState {
             && resolved.remote_owner_tui == self.remote_owner_tui
     }
 }
+
+impl super::App {
+    /// The wake setting that decides for this pane: the pane's own, else
+    /// `[access.<agent name>] wake`, else `[access.default] wake` (allow when unset).
+    pub(crate) fn wake_for(
+        &self,
+        terminal: &crate::terminal::TerminalId,
+    ) -> crate::access::policy::WakeSetting {
+        let wake = &self.state.access_wake;
+        let Some(state) = self.state.terminals.get(terminal) else {
+            return wake.default;
+        };
+        if let Some(own) = state.wake {
+            return own;
+        }
+        state
+            .agent_name
+            .as_deref()
+            .and_then(|name| wake.by_name.get(name).copied())
+            .unwrap_or(wake.default)
+    }
+}

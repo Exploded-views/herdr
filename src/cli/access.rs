@@ -8,15 +8,20 @@ mod log;
 
 const HELP: &str = "Usage:
   herdr access caller add <name> --target-pane <pane> --token-file <path>
+  herdr access caller add <name> --host-prompt --token-file <path>
   herdr access caller list
   herdr access caller rotate <name> --token-file <path>
   herdr access caller retarget <name> --target-pane <pane>
   herdr access caller remove <name>
-  herdr access pane set <pane> [--accept-from <list>] [--input-mode <mode>]
+  herdr access pane set <pane> [--accept-from <list>] [--input-mode <mode>] [--wake allow|deny]
   herdr access pane get <pane>
   herdr access log [--limit N] [--json] [--file]
 
 A caller holds a secret token and may send input only to the pane it is bound to.
+A host-prompt caller (--host-prompt) is the waker: its one token may send only
+`agent prompt`, to any named agent pane on this host, from this host, unless the agent is
+blocked, the pane is the bridge (under bridge-only), or the pane opted out with `wake = deny`. It
+passes the pane's allow-list and human-only mode on purpose. It is never an admin.
 The token is written to the token file (mode 0600) and is never printed.
 `add` refuses a token file that already exists. `rotate` replaces the file, and
 the old token stops working.
@@ -73,6 +78,8 @@ struct Parsed {
     token_file: Option<PathBuf>,
     accept_from: Vec<String>,
     input_mode: Option<String>,
+    host_prompt: bool,
+    wake: Option<String>,
 }
 
 /// `--accept-from` takes a comma-separated list, and may repeat.
@@ -89,6 +96,7 @@ fn parse(args: &[String]) -> Result<Parsed, String> {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
+            "--host-prompt" => parsed.host_prompt = true,
             "--target-pane" => {
                 let value = iter.next().ok_or("--target-pane needs a value")?;
                 parsed.target_pane = Some(value.clone());
@@ -107,6 +115,13 @@ fn parse(args: &[String]) -> Result<Parsed, String> {
             }
             flag if flag.starts_with("--input-mode=") => {
                 parsed.input_mode = Some(flag["--input-mode=".len()..].to_string());
+            }
+            "--wake" => {
+                let value = iter.next().ok_or("--wake needs a value")?;
+                parsed.wake = Some(value.clone());
+            }
+            flag if flag.starts_with("--wake=") => {
+                parsed.wake = Some(flag["--wake=".len()..].to_string());
             }
             flag if flag.starts_with("--accept-from=") => {
                 parsed
@@ -158,12 +173,30 @@ fn run_caller(
         Ok(parsed) => parsed,
         Err(message) => return usage(err, &message),
     };
+    if parsed.wake.is_some() {
+        return usage(err, "--wake is only for access pane set");
+    }
+    if parsed.host_prompt && action != "add" {
+        return usage(err, "--host-prompt is only for access caller add");
+    }
     match action {
         "add" => {
+            if parsed.host_prompt && parsed.target_pane.is_some() {
+                return usage(err, "--host-prompt takes no --target-pane");
+            }
+            let host_prompt = parsed.host_prompt;
+            let target_pane = if host_prompt {
+                Some(String::new())
+            } else {
+                parsed.target_pane
+            };
             let (Some(name), Some(target_pane), Some(token_file)) =
-                (parsed.name, parsed.target_pane, parsed.token_file)
+                (parsed.name, target_pane, parsed.token_file)
             else {
-                return usage(err, "add needs <name>, --target-pane and --token-file");
+                return usage(
+                    err,
+                    "add needs <name>, --target-pane (or --host-prompt) and --token-file",
+                );
             };
             // Claim the file first: an existing one is refused before the
             // server is asked for a token that would then have nowhere to go.
@@ -182,7 +215,11 @@ fn run_caller(
             let outcome = call(
                 send,
                 &request(Method::AccessCallerAdd(
-                    crate::api::schema::AccessCallerAddParams { name, target_pane },
+                    crate::api::schema::AccessCallerAddParams {
+                        name,
+                        target_pane,
+                        host_prompt,
+                    },
                 )),
             );
             deliver_token(outcome, file, &token_file, None, out, err)
@@ -267,29 +304,38 @@ fn run_pane(
         Ok(parsed) => parsed,
         Err(message) => return usage(err, &message),
     };
+    if parsed.host_prompt {
+        return usage(err, "--host-prompt is only for access caller add");
+    }
     if parsed.target_pane.is_some() || parsed.token_file.is_some() {
         return usage(
             err,
-            "access pane takes only <pane>, --accept-from and --input-mode",
+            "access pane takes only <pane>, --accept-from, --input-mode and --wake",
         );
     }
     let method = match action {
         "set" => match (
             parsed.name,
-            parsed.accept_from.is_empty() && parsed.input_mode.is_none(),
+            parsed.accept_from.is_empty() && parsed.input_mode.is_none() && parsed.wake.is_none(),
         ) {
             (Some(pane_id), false) => {
                 Method::AccessPaneSet(crate::api::schema::AccessPaneSetParams {
                     pane_id,
                     accept_from: (!parsed.accept_from.is_empty()).then_some(parsed.accept_from),
                     input_mode: parsed.input_mode,
+                    wake: parsed.wake,
                 })
             }
-            _ => return usage(err, "set needs <pane> and --accept-from or --input-mode"),
+            _ => {
+                return usage(
+                    err,
+                    "set needs <pane> and --accept-from, --input-mode or --wake",
+                )
+            }
         },
         "get" => match (
             parsed.name,
-            parsed.accept_from.is_empty() && parsed.input_mode.is_none(),
+            parsed.accept_from.is_empty() && parsed.input_mode.is_none() && parsed.wake.is_none(),
         ) {
             (Some(pane_id), true) => {
                 Method::AccessPaneGet(crate::api::schema::AccessPaneGetParams { pane_id })
@@ -297,7 +343,7 @@ fn run_pane(
             _ => {
                 return usage(
                     err,
-                    "get needs <pane> and takes no --accept-from or --input-mode",
+                    "get needs <pane> and takes no --accept-from, --input-mode or --wake",
                 )
             }
         },
@@ -311,6 +357,8 @@ fn run_pane(
             accept_from,
             input_mode,
             input_mode_explicit,
+            // The wake setting is in the API result; the text columns stay as they were.
+            ..
         }) => {
             writeln!(
                 out,
@@ -568,6 +616,94 @@ mod tests {
     }
 
     #[test]
+    fn caller_add_host_prompt_sends_no_target_and_writes_the_token_file() {
+        let dir = TestDir::new("cli-add-host");
+        let file = dir.path().join("token");
+        let path = file.to_str().unwrap();
+        let mut seen = Vec::new();
+        let (code, _out, err) = run(
+            &[
+                "caller",
+                "add",
+                "waker",
+                "--host-prompt",
+                "--token-file",
+                path,
+            ],
+            |request| {
+                seen.push(request.method.clone());
+                Ok(token_response())
+            },
+        );
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            format!("{TOKEN}\n")
+        );
+        match &seen[0] {
+            Method::AccessCallerAdd(params) => {
+                assert_eq!(params.name, "waker");
+                assert!(params.host_prompt);
+                assert_eq!(params.target_pane, "");
+            }
+            other => panic!("sent {other:?}"),
+        }
+    }
+
+    #[test]
+    fn caller_add_refuses_host_prompt_with_a_target_pane() {
+        let dir = TestDir::new("cli-add-host-both");
+        let file = dir.path().join("token");
+        let path = file.to_str().unwrap();
+        let (code, _out, err) = run(
+            &[
+                "caller",
+                "add",
+                "waker",
+                "--host-prompt",
+                "--target-pane",
+                "w1:p1",
+                "--token-file",
+                path,
+            ],
+            |_| panic!("nothing may be sent"),
+        );
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("--host-prompt"), "{err}");
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn host_prompt_is_only_for_caller_add() {
+        let (code, _out, err) = run(
+            &[
+                "caller",
+                "rotate",
+                "waker",
+                "--host-prompt",
+                "--token-file",
+                "/x/t",
+            ],
+            |_| panic!("nothing may be sent"),
+        );
+        assert_eq!(code, 2, "{err}");
+    }
+
+    #[test]
+    fn wake_is_only_for_pane_set_and_host_prompt_not_for_pane() {
+        let (code, _out, err) = run(&["caller", "list", "--wake", "deny"], |_| {
+            panic!("nothing may be sent")
+        });
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("--wake"), "{err}");
+        let (code, _out, err) = run(&["pane", "set", "w1:p1", "--host-prompt"], |_| {
+            panic!("nothing may be sent")
+        });
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("--host-prompt"), "{err}");
+    }
+
+    #[test]
     fn caller_add_failure_leaves_no_token_file() {
         let dir = TestDir::new("cli-fail");
         let file = dir.path().join("token");
@@ -678,6 +814,7 @@ mod tests {
                     pane_id: "w1:p1".into(),
                     accept_from: Some(vec!["outside".into(), "caller:ops".into()]),
                     input_mode: None,
+                    wake: None,
                 }
             )]
         );
@@ -763,6 +900,7 @@ mod tests {
                     pane_id: "w1:p1".into(),
                     accept_from: None,
                     input_mode: Some("human-only".into()),
+                    wake: None,
                 }
             )]
         );
@@ -781,6 +919,28 @@ mod tests {
         };
         assert_eq!(params.input_mode.as_deref(), Some("any"));
         assert_eq!(params.accept_from, Some(vec!["outside".to_string()]));
+    }
+
+    #[test]
+    fn pane_set_wake_sends_the_wake_and_leaves_the_rest_alone() {
+        let (code, _, err, seen) = sent_pane_set(&["pane", "set", "w1:p1", "--wake", "deny"]);
+        assert_eq!(code, 0, "{err}");
+        let Method::AccessPaneSet(params) = &seen[0] else {
+            panic!("{seen:?}")
+        };
+        assert_eq!(params.wake.as_deref(), Some("deny"));
+        assert_eq!(params.accept_from, None);
+        assert_eq!(params.input_mode, None);
+    }
+
+    #[test]
+    fn pane_set_wake_equals_form_sends_the_wake() {
+        let (code, _, err, seen) = sent_pane_set(&["pane", "set", "w1:p1", "--wake=allow"]);
+        assert_eq!(code, 0, "{err}");
+        let Method::AccessPaneSet(params) = &seen[0] else {
+            panic!("{seen:?}")
+        };
+        assert_eq!(params.wake.as_deref(), Some("allow"));
     }
 
     #[test]

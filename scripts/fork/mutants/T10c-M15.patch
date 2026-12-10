@@ -1,9 +1,9 @@
 # herdr-fork: mutant T10c-M15: a mistyped config mode fails open (M6). Unofficial stopgap; see FORK.md.
 diff --git a/src/config/model.rs b/src/config/model.rs
-index 5f752067..397eb05f 100644
+index 9b8c24a1..1d73fe59 100644
 --- a/src/config/model.rs
 +++ b/src/config/model.rs
-@@ -1274,7 +1274,7 @@ impl AccessConfig {
+@@ -1280,7 +1280,7 @@ impl AccessConfig {
                      out.diagnostics.push(format!(
                          "access.{name}.input_mode{place}: {err}; using \"human-only\""
                      ));
@@ -11,4 +11,4 @@ index 5f752067..397eb05f 100644
 +                    None
                  }
              };
-             // A section with only an `input_mode` binds no policy.
+             // A wake setting that can't be read fails closed to `deny`.

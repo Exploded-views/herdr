@@ -1033,6 +1033,7 @@ fn pane_set(pane_id: &str, accept_from: &[&str]) -> Method {
         pane_id: pane_id.into(),
         accept_from: Some(accept_from.iter().map(|s| s.to_string()).collect()),
         input_mode: None,
+        wake: None,
     })
 }
 
@@ -1074,6 +1075,7 @@ impl Fixture {
             Method::AccessCallerAdd(crate::api::schema::AccessCallerAddParams {
                 name: name.into(),
                 target_pane: pane,
+                host_prompt: false,
             }),
         ));
         assert_eq!(
@@ -2678,6 +2680,7 @@ fn pane_set_mode(pane_id: &str, input_mode: &str) -> Method {
         pane_id: pane_id.into(),
         accept_from: None,
         input_mode: Some(input_mode.into()),
+        wake: None,
     })
 }
 
@@ -2981,6 +2984,7 @@ async fn access_pane_set_input_mode_edits_only_what_it_names() {
             pane_id: pane.clone(),
             accept_from: None,
             input_mode: None,
+            wake: None,
         }),
     );
     assert_eq!(

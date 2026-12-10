@@ -1081,6 +1081,10 @@ pub struct AccessSection {
     pub accept_from: Vec<String>,
     /// "any" (default) or "human-only". May be set without `accept_from`.
     pub input_mode: Option<String>,
+    /// "allow" (default) or "deny": whether the host-prompt caller (the waker) may prompt the
+    /// pane. May be set alone; a section with only `wake` binds no policy. Read as any TOML value
+    /// so that a value of the wrong type fails closed (deny) instead of dropping the section.
+    pub wake: Option<toml::Value>,
 }
 
 /// `[access]`: scalar node keys plus `[access.<name>]` tables. Resolved once at
@@ -1102,6 +1106,9 @@ pub struct AccessConfig {
     input_mode_lines: std::collections::BTreeMap<String, usize>,
     /// Problems met while reading the table, reported by `resolve`.
     read_diagnostics: Vec<String>,
+    /// `[access.<name>]` sections skipped for a bad key that held a `wake` key. Each fails
+    /// closed: its wake is `deny`.
+    skipped_wake: Vec<String>,
 }
 
 impl<'de> Deserialize<'de> for AccessConfig {
@@ -1137,14 +1144,22 @@ impl<'de> Deserialize<'de> for AccessConfig {
                 ("bridge_agent", _) => out
                     .read_diagnostics
                     .push("access.bridge_agent must be a string; ignored".to_string()),
-                (_, table @ toml::Value::Table(_)) => match table.try_into::<AccessSection>() {
-                    Ok(section) => {
-                        out.sections.insert(key, section);
+                (_, table @ toml::Value::Table(_)) => {
+                    let has_wake =
+                        matches!(&table, toml::Value::Table(inner) if inner.contains_key("wake"));
+                    match table.try_into::<AccessSection>() {
+                        Ok(section) => {
+                            out.sections.insert(key, section);
+                        }
+                        Err(err) => {
+                            out.read_diagnostics
+                                .push(format!("access.{key}: {err}; section skipped"));
+                            if has_wake {
+                                out.skipped_wake.push(key);
+                            }
+                        }
                     }
-                    Err(err) => out
-                        .read_diagnostics
-                        .push(format!("access.{key}: {err}; section skipped")),
-                },
+                }
                 _ => out
                     .read_diagnostics
                     .push(format!("unknown config key access.{key}")),
@@ -1185,6 +1200,8 @@ impl AccessConfig {
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct ResolvedAccess {
     pub defaults: crate::access::policy::AccessDefaults,
+    /// `[access.default] wake` and `[access.<name>] wake`.
+    pub wake: crate::access::policy::WakeDefaults,
     pub remote: crate::access::policy::RemoteSettings,
     pub remote_owner_tui: crate::access::policy::RemoteOwnerTui,
     /// `[access] input_log`, default true.
@@ -1277,8 +1294,34 @@ impl AccessConfig {
                     Some(crate::access::policy::InputMode::HumanOnly)
                 }
             };
-            // A section with only an `input_mode` binds no policy.
-            let mode_only = section.accept_from.is_empty() && section.input_mode.is_some();
+            // A wake setting that can't be read fails closed to `deny`.
+            let wake = match section.wake.as_ref() {
+                None => None,
+                Some(toml::Value::String(text)) => match crate::access::policy::parse_wake(text) {
+                    Ok(wake) => Some(wake),
+                    Err(err) => {
+                        out.diagnostics
+                            .push(format!("access.{name}.wake: {err}; using \"deny\""));
+                        Some(crate::access::policy::WakeSetting::Deny)
+                    }
+                },
+                Some(other) => {
+                    out.diagnostics.push(format!(
+                        "access.{name}.wake must be \"allow\" or \"deny\" (got {other}); using \"deny\""
+                    ));
+                    Some(crate::access::policy::WakeSetting::Deny)
+                }
+            };
+            if let Some(wake) = wake {
+                if name == "default" {
+                    out.wake.default = wake;
+                } else {
+                    out.wake.by_name.insert(name.clone(), wake);
+                }
+            }
+            // A section with only an `input_mode` or a `wake` binds no policy.
+            let mode_only = section.accept_from.is_empty()
+                && (section.input_mode.is_some() || section.wake.is_some());
             if let Some(mode) = mode {
                 if name == "default" {
                     out.defaults.default_mode = mode;
@@ -1305,6 +1348,19 @@ impl AccessConfig {
                 Err(err) => out
                     .diagnostics
                     .push(format!("access.{name}: {err}; section skipped")),
+            }
+        }
+        // A section skipped for a bad key still fails closed on its wake.
+        for name in &self.skipped_wake {
+            out.diagnostics.push(format!(
+                "access.{name}.wake: the section was skipped; using \"deny\""
+            ));
+            if name == "default" {
+                out.wake.default = crate::access::policy::WakeSetting::Deny;
+            } else {
+                out.wake
+                    .by_name
+                    .insert(name.clone(), crate::access::policy::WakeSetting::Deny);
             }
         }
         // The bridge receives by API by design, so its mode must stay `any`.
