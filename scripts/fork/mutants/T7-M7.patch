@@ -1,11 +1,11 @@
 # herdr-fork: mutant T7-M7: the gate idles under bridge-only remote input when no policy is bound. Unofficial stopgap; see FORK.md.
 diff --git a/src/app/access_gate.rs b/src/app/access_gate.rs
-index 665ffe07..5a123d4a 100644
+index 9d7d5a45..9aa7d1df 100644
 --- a/src/app/access_gate.rs
 +++ b/src/app/access_gate.rs
-@@ -52,7 +52,6 @@ impl App {
-     fn access_gate_idle(&self, caller: &Caller) -> bool {
-         let carries_token = matches!(caller, Caller::Peer { token: Some(_), .. });
+@@ -114,7 +114,6 @@ impl App {
+         let carries_token =
+             carries_token || matches!(caller, Caller::Classified(CallerClass::HostPrompt { .. }));
          !carries_token
 -            && self.state.remote_settings.input != RemoteInput::BridgeOnly
              && !self.any_access_protected()
