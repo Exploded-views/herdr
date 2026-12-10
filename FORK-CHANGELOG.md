@@ -40,8 +40,8 @@ The full list, with each change marked *upstream candidate* or *fork-only*, is b
   docs/fork.md for what it does not protect against. *fork-only*
 - Agent rename, the agent and session reports, clearing agent authority and agent release aimed
   at a protected pane are refused from another pane, an unknown or remote caller (plugin and
-  custom commands included), the host-prompt caller and a caller bound elsewhere. Metadata
-  reports stay open. While a host-prompt caller is registered, every pane counts as protected
+  `shell` custom commands included), the host-prompt caller and a caller bound elsewhere.
+  Metadata reports stay open. While a host-prompt caller is registered, every pane counts as protected
   for them, and a rename into the bridge's name or a name with its own `[access.<name>]`
   section needs the pane's owner. A config section skipped for a bad key now fails closed on
   its `wake`. *fork-only*
