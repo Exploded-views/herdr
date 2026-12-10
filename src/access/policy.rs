@@ -468,6 +468,29 @@ fn control_denied(label: &str, caller: &CallerClass) -> AccessDenied {
     }
 }
 
+/// An identity change (`agent.rename`, `pane.report_*`, `pane.clear_agent_authority`) aimed
+/// at a protected pane. Allowed from the pane itself, from outside (over ssh too), and from a
+/// named caller bound to this pane's binding; refused from every other class. The caller
+/// decides "protected"; this decides who may change it.
+pub(crate) fn decide_identity_change(
+    label: &str,
+    terminal: &TerminalId,
+    binding: Option<&AccessBindingId>,
+    caller: &CallerClass,
+) -> Result<(), AccessDenied> {
+    let owner = match caller {
+        CallerClass::Pane(own) => own == terminal,
+        CallerClass::Outside { .. } => true,
+        CallerClass::Caller { target, .. } => binding == Some(target),
+        CallerClass::Unknown { .. } | CallerClass::Remote | CallerClass::HostPrompt { .. } => false,
+    };
+    if owner {
+        Ok(())
+    } else {
+        Err(control_denied(label, caller))
+    }
+}
+
 /// Allow or deny `caller` against `target`. Default is deny; every `Ok` is an
 /// explicit branch below.
 pub(crate) fn decide(

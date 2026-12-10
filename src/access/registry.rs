@@ -324,6 +324,11 @@ impl CallerRegistry {
         self.host_position(name).is_some()
     }
 
+    /// True when at least one host-prompt caller is registered.
+    pub(crate) fn has_host_prompt(&self) -> bool {
+        !self.host_prompt.is_empty()
+    }
+
     /// Names of the host-prompt callers, in registration order.
     pub(crate) fn host_prompt_callers(&self) -> impl Iterator<Item = &str> {
         self.host_prompt.iter().map(|entry| entry.name.as_str())

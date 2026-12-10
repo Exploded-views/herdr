@@ -11,9 +11,9 @@
 use crate::access::caller::{classify, Caller};
 use crate::access::input_log::InputPath;
 use crate::access::policy::{
-    check_input_mode, decide, decide_host_prompt, is_looser, parse_accept_from, AcceptFrom,
-    AccessDenied, AccessPolicy, CallerClass, GateTarget, HostPromptPane, InputMode, RemoteInput,
-    RemoteOwnerTui,
+    check_input_mode, decide, decide_host_prompt, decide_identity_change, is_looser,
+    parse_accept_from, AcceptFrom, AccessDenied, AccessPolicy, CallerClass, GateTarget,
+    HostPromptPane, InputMode, RemoteInput, RemoteOwnerTui, WakeSetting,
 };
 use crate::api::schema::{AccessClass, AgentStartParams, Method};
 use crate::terminal::TerminalId;
@@ -225,6 +225,40 @@ impl App {
         })
     }
 
+    /// The pane an identity-changing method names: its public label and terminal.
+    fn identity_target(&self, method: &Method) -> Option<(String, &TerminalId)> {
+        let target = match method {
+            Method::AgentRename(p) => self.agent_gate_target(&p.target),
+            Method::PaneReportAgent(p) => self.parsed_pane_gate_target(&p.pane_id),
+            Method::PaneReportAgentSession(p) => self.parsed_pane_gate_target(&p.pane_id),
+            Method::PaneReportMetadata(p) => self.parsed_pane_gate_target(&p.pane_id),
+            Method::PaneClearAgentAuthority(p) => self.parsed_pane_gate_target(&p.pane_id),
+            _ => return None,
+        };
+        match target {
+            GateTarget::Input {
+                label, terminal, ..
+            }
+            | GateTarget::PaneControl {
+                label, terminal, ..
+            } => Some((label, terminal)),
+            _ => None,
+        }
+    }
+
+    /// True when the pane's identity is something the access rules read.
+    fn identity_protected(&self, terminal: &TerminalId) -> bool {
+        let Some(state) = self.state.terminals.get(terminal) else {
+            return false;
+        };
+        let agent_name = state.agent_name.as_deref();
+        state.access.is_some()
+            || !state.input_mode.is_any()
+            || self.wake_for(terminal) == WakeSetting::Deny
+            || agent_name.is_some_and(|name| self.state.is_bridge_name(name))
+            || (agent_name.is_some() && self.state.access_callers.has_host_prompt())
+    }
+
     fn check_access_logging(
         &self,
         method: &Method,
@@ -232,6 +266,11 @@ impl App {
         log: Option<bool>,
     ) -> Result<(), AccessDenied> {
         let operation = method.operation();
+        // An identity change aimed at a protected pane is checked even when the gate is
+        // otherwise idle: the waker's rule reads the pane's name and state.
+        let identity = self
+            .identity_target(method)
+            .filter(|(_, terminal)| self.identity_protected(terminal));
         // The gate is active for this request: protection has been seen. One-way.
         if !self.access_gate_idle(caller) {
             self.state.latch_access_seen();
@@ -252,6 +291,7 @@ impl App {
             && !operation.name.starts_with("access.")
             && !binds_at_start
             && !classifies_for_log
+            && identity.is_none()
         {
             return Ok(());
         }
@@ -285,9 +325,23 @@ impl App {
         } else {
             Ok(())
         };
+        let identity_result = match &identity {
+            Some((label, terminal)) => decide_identity_change(
+                label,
+                terminal,
+                self.state
+                    .terminals
+                    .get(*terminal)
+                    .and_then(|state| state.access.as_ref())
+                    .map(|policy| &policy.binding),
+                &class,
+            ),
+            None => Ok(()),
+        };
         // The mode check runs last: an allow-list refusal keeps its own text.
         let result = pane_result
             .and(admin_result)
+            .and(identity_result)
             .and_then(|()| self.bridge_start_check(method, &target))
             .and_then(|()| {
                 if host_prompt {

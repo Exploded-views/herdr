@@ -290,28 +290,40 @@ stop a process that sets out to get around it:
   refused over SSH, for an agent herdr sees as blocked (a dialog), for this node's bridge (under
   `remote_input = "bridge-only"`, as everywhere in the fork), for a pane that opted out, and for
   every other input method and every `access.*` method. From another host the grant does not
-  apply: the token is ignored and the request is judged like any other remote one. It passes the pane's `accept_from` list and its `human-only` mode on
-  purpose; every other sender still meets them as before. A pane opts out with `wake = "deny"`:
-  its own setting (`herdr access pane set <pane> --wake deny`, outside only, saved with the
-  session) wins, then `[access.<agent name>] wake`, then `[access.default] wake`, else
-  `allow`. A value that can't be read, or is not a string, counts as `deny`, in the config and in
-  a saved session; a
-  section that sets only `wake` binds no policy. A pane that must take typed input only sets
+  apply: the token is ignored and the request is judged like any other remote one. It passes
+  the pane's `accept_from` list and its `human-only` mode on purpose; every other sender still
+  meets them as before. A pane opts out with `wake = "deny"`: its own setting (`herdr access
+  pane set <pane> --wake deny`, outside only, saved with the session) wins, then
+  `[access.<agent name>] wake`, then `[access.default] wake`, else `allow`. A value that can't
+  be read, or is not a string, counts as `deny`, in the config and in a saved session, and so
+  does the `wake` of a section skipped for another bad key; a section that sets only `wake`
+  binds no policy. A pane that must take typed input only sets
   `human-only` and `wake = "deny"`. Its limits:
   - The token file is mode 0600 and meant for the waker alone, but any process at the same
     uid can read it and act as the waker, within the rule above: a prompt, into a named pane,
     from this host. herdr never puts a caller token file in a pane's environment.
-  - `agent rename` and `pane report-agent` are open to every caller today, so a process can
-    change what the rule reads. It can rename the bridge so it no longer counts as the
-    bridge, rename a pane out of an `[access.<name>] wake = "deny"` section, name an unnamed
-    pane, or report an agent as not blocked while a dialog is open. `access pane set --wake
-    deny` is stored on the pane and survives a rename, so it is the robust opt-out. The waker
-    types only its own fixed wake line, so a process can steer where and when it types, not
-    what. `agent prompt` always types the text and then a delayed Enter, and Enter can answer a
-    dialog; the blocked check runs when the request arrives, so a dialog that opens before the
-    Enter can still take it. The waker must check the pane's screen for a dialog before it
-    prompts, and when unsure must not prompt at all. Refusing a rename or report aimed at
-    another protected pane is planned next.
+  - The rule reads the pane's agent name and state, which `agent rename`, `pane report-agent`,
+    `pane report-agent-session`, `pane report-metadata` and `pane clear-agent-authority`
+    change. Aimed at a protected pane, these are refused from another pane, an unknown or
+    remote caller, the host-prompt caller, and a named caller bound to a different pane; the
+    pane's own process, a caller outside every pane and a caller bound to that pane may still
+    send them. A pane is protected when it holds a policy, its input mode is not `any`, its
+    wake setting is `deny` (by its own setting, its agent name or the default), it is the
+    bridge under bridge-only, or, while a host-prompt caller is registered, it has an agent
+    name. So on a host with a waker, renaming or reporting for another named pane from a
+    pane's shell is refused: run it from a terminal outside every pane.
+  - That stops a pane's agent from changing another pane directly, not a determined one. A
+    caller outside every pane is still allowed, and an agent can start a process outside its
+    pane's lineage (launchd, `at`, a new tmux window and the like), which herdr then sees as
+    outside. A pane without an agent name stays open, so a process can name it.
+    `access pane set --wake deny` is stored on the pane and survives a rename, so it is the
+    robust opt-out.
+  - The waker types only its own fixed wake line, so a process that can still change what
+    the rule reads steers where and when it types, not what. `agent prompt` always types the
+    text and then a delayed Enter, and Enter can answer a dialog; the blocked check runs when
+    the request arrives, so a dialog that opens before the Enter can still take it. The waker
+    must check the pane's screen for a dialog before it prompts, and when unsure must not
+    prompt at all.
   - Which list a presented token matched (a pane caller or the host-prompt caller) can show in
     the response time. Tokens are 256-bit random values, so this does not help guess one.
 
@@ -329,9 +341,10 @@ stop a process that sets out to get around it:
   session file that cannot be read, or is from a newer herdr, starts latched. The latch ends only
   with the saved session (for example a deleted or missing session file), and a handoff or
   downgrade to a build without the latch drops it.
-- **Control requests** (close, rename, report-agent on another pane, `server stop`,
-  `server reload-config`, `server ssh-agent register`, plugin and custom commands) aren't
-  gated. `server stop` is a denial of service, not misrouted input.
+- **Control requests** (close, `server stop`, `server reload-config`, `server ssh-agent
+  register`, plugin and custom commands, and rename or report-agent on a pane that is not
+  protected) aren't gated. `server stop` is a denial of service, not misrouted input. Rename
+  and the agent reports on a protected pane are covered under the host-prompt caller above.
 - **Reading** another pane's output isn't gated. A read that would send wheel events into a
   full-screen agent (to collect its scrollback) skips that and returns the screen as it is when
   the caller may not send that pane input, and a harvest already running stops the same way if

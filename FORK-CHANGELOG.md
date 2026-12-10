@@ -38,6 +38,10 @@ The full list, with each change marked *upstream candidate* or *fork-only*, is b
   `human-only` mode on purpose and is never an admin. A pane opts out with `wake = "deny"`
   (`access pane set --wake`, or `[access.<name>]`/`[access.default] wake`). See the Limits in
   docs/fork.md for what it does not protect against. *fork-only*
+- Agent rename and the agent and metadata reports aimed at a protected pane are refused from
+  another pane, an unknown or remote caller, the host-prompt caller and a caller bound
+  elsewhere. While a host-prompt caller is registered, every named pane counts as protected for
+  them. A config section skipped for a bad key now fails closed on its `wake`. *fork-only*
 - `herdr --version` stays identical to upstream's (`herdr 0.9.5`). The fork identity is in
   `herdr status` instead. The tagged line (`herdr 0.9.5 (fork v0.9.5-ev.3)`) is deferred until
   crewkit accepts `herdr X.Y.Z (fork vTAG)`; it is one constant (`VERSION_LINE_NAMES_FORK`). *fork-only*

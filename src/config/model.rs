@@ -1106,6 +1106,9 @@ pub struct AccessConfig {
     input_mode_lines: std::collections::BTreeMap<String, usize>,
     /// Problems met while reading the table, reported by `resolve`.
     read_diagnostics: Vec<String>,
+    /// `[access.<name>]` sections skipped for a bad key that held a `wake` key. Each fails
+    /// closed: its wake is `deny`.
+    skipped_wake: Vec<String>,
 }
 
 impl<'de> Deserialize<'de> for AccessConfig {
@@ -1141,14 +1144,22 @@ impl<'de> Deserialize<'de> for AccessConfig {
                 ("bridge_agent", _) => out
                     .read_diagnostics
                     .push("access.bridge_agent must be a string; ignored".to_string()),
-                (_, table @ toml::Value::Table(_)) => match table.try_into::<AccessSection>() {
-                    Ok(section) => {
-                        out.sections.insert(key, section);
+                (_, table @ toml::Value::Table(_)) => {
+                    let has_wake =
+                        matches!(&table, toml::Value::Table(inner) if inner.contains_key("wake"));
+                    match table.try_into::<AccessSection>() {
+                        Ok(section) => {
+                            out.sections.insert(key, section);
+                        }
+                        Err(err) => {
+                            out.read_diagnostics
+                                .push(format!("access.{key}: {err}; section skipped"));
+                            if has_wake {
+                                out.skipped_wake.push(key);
+                            }
+                        }
                     }
-                    Err(err) => out
-                        .read_diagnostics
-                        .push(format!("access.{key}: {err}; section skipped")),
-                },
+                }
                 _ => out
                     .read_diagnostics
                     .push(format!("unknown config key access.{key}")),
@@ -1337,6 +1348,19 @@ impl AccessConfig {
                 Err(err) => out
                     .diagnostics
                     .push(format!("access.{name}: {err}; section skipped")),
+            }
+        }
+        // A section skipped for a bad key still fails closed on its wake.
+        for name in &self.skipped_wake {
+            out.diagnostics.push(format!(
+                "access.{name}.wake: the section was skipped; using \"deny\""
+            ));
+            if name == "default" {
+                out.wake.default = crate::access::policy::WakeSetting::Deny;
+            } else {
+                out.wake
+                    .by_name
+                    .insert(name.clone(), crate::access::policy::WakeSetting::Deny);
             }
         }
         // The bridge receives by API by design, so its mode must stay `any`.

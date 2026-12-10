@@ -304,7 +304,10 @@ fn run_pane(
         Ok(parsed) => parsed,
         Err(message) => return usage(err, &message),
     };
-    if parsed.target_pane.is_some() || parsed.token_file.is_some() || parsed.host_prompt {
+    if parsed.host_prompt {
+        return usage(err, "--host-prompt is only for access caller add");
+    }
+    if parsed.target_pane.is_some() || parsed.token_file.is_some() {
         return usage(
             err,
             "access pane takes only <pane>, --accept-from, --input-mode and --wake",
