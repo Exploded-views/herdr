@@ -2618,12 +2618,14 @@ mod tests {
         (app, ids)
     }
 
-    /// The five methods that change what herdr believes about a pane, aimed at `pane` (a public
-    /// pane id) or, for a rename, at the agent target `pane`.
+    /// The six methods that change what herdr believes about a pane (rename, report, session
+    /// report, metadata, clear authority and release), aimed at `pane` (a public pane id) or, for
+    /// a rename, at the agent target `pane`.
     fn identity_methods(pane: &str) -> Vec<Method> {
         use crate::api::schema::{
             AgentRenameParams, PaneAgentState, PaneClearAgentAuthorityParams,
-            PaneReportAgentParams, PaneReportAgentSessionParams, PaneReportMetadataParams,
+            PaneReleaseAgentParams, PaneReportAgentParams, PaneReportAgentSessionParams,
+            PaneReportMetadataParams,
         };
         vec![
             Method::AgentRename(AgentRenameParams {
@@ -2669,6 +2671,12 @@ mod tests {
             Method::PaneClearAgentAuthority(PaneClearAgentAuthorityParams {
                 pane_id: pane.into(),
                 source: Some("test".into()),
+                seq: None,
+            }),
+            Method::PaneReleaseAgent(PaneReleaseAgentParams {
+                pane_id: pane.into(),
+                source: "test".into(),
+                agent: "agent-x".into(),
                 seq: None,
             }),
         ]
@@ -2812,11 +2820,88 @@ mod tests {
     }
 
     #[test]
-    fn an_unnamed_pane_stays_open_while_a_host_prompt_caller_exists() {
+    fn an_unnamed_pane_is_protected_while_a_host_prompt_caller_exists() {
         let mut app = app_with_panes(2);
         let _ = host_token(&mut app);
         let id = app.public_pane_id(0, pane_ids(&app)[0]).unwrap();
+        refused_for_all(&app, &id, &from_pane(&app, 1));
+        allowed_for_all(&app, &id, &from_pane(&app, 0));
+        allowed_for_all(&app, &id, &outside());
+    }
+
+    #[test]
+    fn an_unnamed_pane_stays_open_with_no_host_prompt_caller() {
+        let app = app_with_panes(2);
+        let id = app.public_pane_id(0, pane_ids(&app)[0]).unwrap();
         allowed_for_all(&app, &id, &from_pane(&app, 1));
+    }
+
+    fn rename_to(target: &str, name: &str) -> Method {
+        Method::AgentRename(crate::api::schema::AgentRenameParams {
+            target: target.into(),
+            name: Some(name.into()),
+        })
+    }
+
+    #[test]
+    fn a_rename_into_the_bridge_name_needs_the_owner() {
+        let (mut app, ids) = named_agents();
+        app.state.remote_settings.bridge_agent = Some("relay".into());
+        app.state.remote_settings.input = RemoteInput::BridgeOnly;
+        let rename = rename_to(&ids[0], "relay");
+        assert!(matches!(
+            app.check_access(&rename, &from_pane(&app, 1)),
+            Err(AccessDenied::Control { .. })
+        ));
+        assert!(app.check_access(&rename, &from_pane(&app, 0)).is_ok());
+        assert!(app.check_access(&rename, &outside()).is_ok());
+    }
+
+    #[test]
+    fn a_rename_into_a_name_the_config_names_needs_the_owner() {
+        for setup in 0..3 {
+            let (mut app, ids) = named_agents();
+            match setup {
+                0 => {
+                    app.state
+                        .access_defaults
+                        .by_name
+                        .insert("worker".into(), vec![Principal::Outside]);
+                }
+                1 => {
+                    app.state
+                        .access_defaults
+                        .mode_by_name
+                        .insert("worker".into(), InputMode::HumanOnly);
+                }
+                _ => {
+                    app.state
+                        .access_wake
+                        .by_name
+                        .insert("worker".into(), WakeSetting::Deny);
+                }
+            }
+            let rename = rename_to(&ids[0], "worker");
+            assert!(
+                matches!(
+                    app.check_access(&rename, &from_pane(&app, 1)),
+                    Err(AccessDenied::Control { .. })
+                ),
+                "setup {setup}"
+            );
+            assert!(
+                app.check_access(&rename, &from_pane(&app, 0)).is_ok(),
+                "setup {setup}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rename_into_an_ordinary_name_stays_open() {
+        let (app, ids) = named_agents();
+        assert!(app
+            .check_access(&rename_to(&ids[0], "plain"), &from_pane(&app, 1))
+            .is_ok());
     }
 
     #[test]
