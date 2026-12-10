@@ -1,0 +1,13 @@
+# herdr-fork: mutant WG-M5: a skipped section drops its wake. Unofficial stopgap; see FORK.md.
+diff --git a/src/config/model.rs b/src/config/model.rs
+index f056e6cb..1f5d52e9 100644
+--- a/src/config/model.rs
++++ b/src/config/model.rs
+@@ -1155,7 +1155,6 @@ impl<'de> Deserialize<'de> for AccessConfig {
+                             out.read_diagnostics
+                                 .push(format!("access.{key}: {err}; section skipped"));
+                             if has_wake {
+-                                out.skipped_wake.push(key);
+                             }
+                         }
+                     }

@@ -1,10 +1,10 @@
 # herdr-fork: mutant T10c-M8: the mode check runs before the allow-list. Unofficial stopgap; see FORK.md.
 diff --git a/src/app/access_gate.rs b/src/app/access_gate.rs
-index 9d7d5a45..a9eb70c5 100644
+index fb43eeeb..7bc7e6ed 100644
 --- a/src/app/access_gate.rs
 +++ b/src/app/access_gate.rs
-@@ -286,16 +286,15 @@ impl App {
-             Ok(())
+@@ -339,17 +339,16 @@ impl App {
+             None => Ok(()),
          };
          // The mode check runs last: an allow-list refusal keeps its own text.
 -        let result = pane_result
@@ -16,6 +16,7 @@ index 9d7d5a45..a9eb70c5 100644
 +        let result = mode_result
 +            .and(pane_result)
              .and(admin_result)
+             .and(identity_result)
 -            .and_then(|()| self.bridge_start_check(method, &target))
 -            .and_then(|()| {
 -                if host_prompt {
