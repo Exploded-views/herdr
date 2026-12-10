@@ -170,3 +170,5 @@ WG-M6	WG-M6.patch	test(identity_change_on_a_policy_pane_is_refused_from_another_
 WG-M7	WG-M7.patch	test(an_unnamed_pane_is_protected_while_a_host_prompt_caller_exists)
 WG-M8	WG-M8.patch	test(a_rename_into_the_bridge_name_needs_the_owner)
 WG-M9	WG-M9.patch	test(a_rename_into_a_name_the_config_names_needs_the_owner)
+WG-M10	WG-M10.patch	test(a_metadata_report_on_a_protected_pane_stays_open_from_another_pane)
+WG-M11	WG-M11.patch	test(a_clearing_rename_on_an_unprotected_pane_stays_open)
