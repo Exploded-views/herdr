@@ -2637,6 +2637,18 @@ mod tests {
         (app, ids)
     }
 
+    /// Two panes; pane 0 runs a detected agent and has no agent name. Returns pane 0's public id.
+    fn unnamed_agent_pane() -> (App, String) {
+        let mut app = app_with_panes(2);
+        let pane = pane_ids(&app)[0];
+        let terminal = terminal_of(&app, pane);
+        let state = app.state.terminals.get_mut(&terminal).unwrap();
+        state.detected_agent = Some(crate::detect::Agent::Codex);
+        assert!(state.agent_name.is_none());
+        let id = app.public_pane_id(0, pane).unwrap();
+        (app, id)
+    }
+
     /// The six methods that change what herdr believes about a pane (rename, report, session
     /// report, metadata, clear authority and release), aimed at `pane` (a public pane id) or, for
     /// a rename, at the agent target `pane`.
@@ -2840,9 +2852,8 @@ mod tests {
 
     #[test]
     fn an_unnamed_pane_is_protected_while_a_host_prompt_caller_exists() {
-        let mut app = app_with_panes(2);
+        let (mut app, id) = unnamed_agent_pane();
         let _ = host_token(&mut app);
-        let id = app.public_pane_id(0, pane_ids(&app)[0]).unwrap();
         refused_for_all(&app, &id, &from_pane(&app, 1));
         allowed_for_all(&app, &id, &from_pane(&app, 0));
         allowed_for_all(&app, &id, &outside());
@@ -2850,9 +2861,30 @@ mod tests {
 
     #[test]
     fn an_unnamed_pane_stays_open_with_no_host_prompt_caller() {
-        let app = app_with_panes(2);
-        let id = app.public_pane_id(0, pane_ids(&app)[0]).unwrap();
+        let (app, id) = unnamed_agent_pane();
         allowed_for_all(&app, &id, &from_pane(&app, 1));
+    }
+
+    #[test]
+    fn a_bare_pane_under_a_host_prompt_caller_is_refused_or_unresolvable() {
+        let mut app = app_with_panes(2);
+        let _ = host_token(&mut app);
+        let id = app.public_pane_id(0, pane_ids(&app)[0]).unwrap();
+        for method in identity_methods(&id) {
+            let name = method.operation().name;
+            if matches!(method, Method::AgentRename(_)) {
+                // Not an agent: the rename handler cannot resolve it either, so it changes nothing.
+                assert!(app.resolve_agent_target(&id).is_err(), "{name}");
+            } else {
+                assert!(
+                    matches!(
+                        app.check_access(&method, &from_pane(&app, 1)),
+                        Err(AccessDenied::Control { .. })
+                    ),
+                    "{name}"
+                );
+            }
+        }
     }
 
     fn rename_to(target: &str, name: &str) -> Method {
