@@ -303,8 +303,9 @@ stop a process that sets out to get around it:
     uid can read it and act as the waker, within the rule above: a prompt, into a named pane,
     from this host. herdr never puts a caller token file in a pane's environment.
   - The rule reads the pane's agent name and state, which `agent rename`, `pane report-agent`,
-    `pane report-agent-session`, `pane report-metadata`, `pane clear-agent-authority` and
-    `pane release-agent` change. Aimed at a protected pane, these are refused from another
+    `pane report-agent-session`, `pane clear-agent-authority` and `pane release-agent` change
+    (`pane report-metadata` changes only what a person sees of the pane, so it stays open).
+    Aimed at a protected pane, these are refused from another
     pane, an unknown or remote caller, the host-prompt caller, and a named caller bound to a
     different pane; the pane's own process, a caller outside every pane and a caller bound to
     that pane may still send them. A pane is protected when it holds a policy, its input mode
@@ -312,8 +313,14 @@ stop a process that sets out to get around it:
     default), it is the bridge under bridge-only, or a host-prompt caller is registered (then
     every pane is, named or not). A rename whose new name is this node's bridge (under
     bridge-only) or has its own `[access.<name>]` section needs the pane's owner too. So on a
-    host with a waker, renaming, naming or reporting for another pane from a pane's shell is
-    refused: run it from a terminal outside every pane.
+    host with a waker, renaming or reporting for another pane from a pane's shell is refused:
+    run it from a terminal outside every pane. A plugin command or custom command runs as a
+    child of the server, not of a pane, so herdr cannot place it: its agent reports, session
+    reports, clears and releases on a protected pane are refused too, and on a host with a
+    waker that is every pane. Its metadata reports are not affected.
+  - A pane whose shell herdr cannot identify (its process identity cannot be read) cannot
+    claim its own hooks: they classify as unknown, so on a host with a waker that pane's own
+    state reports are refused. This is the gate's usual fail-closed choice.
   - That stops a pane's agent from changing another pane directly, not a determined one. A
     caller outside every pane is still allowed, and an agent can start a process outside its
     pane's lineage (launchd, `at`, a new tmux window and the like), which herdr then sees as

@@ -231,7 +231,6 @@ impl App {
             Method::AgentRename(p) => self.agent_gate_target(&p.target),
             Method::PaneReportAgent(p) => self.parsed_pane_gate_target(&p.pane_id),
             Method::PaneReportAgentSession(p) => self.parsed_pane_gate_target(&p.pane_id),
-            Method::PaneReportMetadata(p) => self.parsed_pane_gate_target(&p.pane_id),
             Method::PaneClearAgentAuthority(p) => self.parsed_pane_gate_target(&p.pane_id),
             Method::PaneReleaseAgent(p) => self.parsed_pane_gate_target(&p.pane_id),
             _ => return None,
@@ -395,7 +394,9 @@ impl App {
                 GateTarget::Input { terminal, .. } | GateTarget::PaneControl { terminal, .. } => {
                     terminal.as_str()
                 }
-                GateTarget::Open | GateTarget::AccessAdmin => "",
+                GateTarget::Open | GateTarget::AccessAdmin => identity
+                    .as_ref()
+                    .map_or("", |(_, terminal)| terminal.as_str()),
             };
             tracing::warn!(
                 method = operation.name,
