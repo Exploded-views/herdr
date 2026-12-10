@@ -223,21 +223,38 @@ pub(crate) struct HostPromptPane<'a> {
 }
 
 /// The whole rule for a host-prompt caller. `is_prompt` is true only for `agent.prompt`;
-/// `pane` is the target pane's state for an Input or PaneControl target.
-/// RED: not implemented yet; it refuses everything.
+/// `pane` is the target pane's state for an Input or PaneControl target. It admits an
+/// `agent.prompt` into a pane with an agent name, from this host (not over ssh), when the
+/// agent is not Blocked, the pane has not opted out (`wake = deny`) and the pane is not this
+/// node's bridge. The pane's allow-list and input mode are not consulted: passing them is
+/// the grant. Reads (`Open`) pass as for any caller; everything else is refused.
 pub(crate) fn decide_host_prompt(
     target: &GateTarget,
     is_prompt: bool,
     pane: Option<HostPromptPane<'_>>,
     caller: &CallerClass,
 ) -> Result<(), AccessDenied> {
-    let _ = (is_prompt, pane);
-    Err(match target {
-        GateTarget::Input { label, .. } | GateTarget::PaneControl { label, .. } => {
-            input_denied(label, caller)
+    let local_host_prompt = matches!(caller, CallerClass::HostPrompt { via_ssh: false, .. });
+    match target {
+        GateTarget::Open => Ok(()),
+        GateTarget::AccessAdmin => Err(control_denied("server", caller)),
+        GateTarget::PaneControl { label, .. } => Err(control_denied(label, caller)),
+        GateTarget::Input { label, .. } => {
+            let admitted = local_host_prompt
+                && is_prompt
+                && pane.is_some_and(|pane| {
+                    pane.agent_name.is_some()
+                        && !pane.blocked
+                        && pane.wake == WakeSetting::Allow
+                        && !pane.is_bridge
+                });
+            if admitted {
+                Ok(())
+            } else {
+                Err(input_denied(label, caller))
+            }
         }
-        GateTarget::Open | GateTarget::AccessAdmin => control_denied("server", caller),
-    })
+    }
 }
 
 impl WakeSetting {
@@ -488,6 +505,10 @@ pub(crate) fn decide(
                     });
                 }
             }
+            // A host-prompt caller is judged by `decide_host_prompt` only.
+            if matches!(caller, CallerClass::HostPrompt { .. }) {
+                return Err(input_denied(label, caller));
+            }
             // Rule 2: a caller token is confined to its own binding.
             if let CallerClass::Caller { target, .. } = caller {
                 if !matches!(policy, Some(p) if p.binding == *target) {
@@ -513,6 +534,9 @@ pub(crate) fn decide(
             policy,
             terminal: _,
         } => {
+            if matches!(caller, CallerClass::HostPrompt { .. }) {
+                return Err(control_denied(label, caller));
+            }
             // Rule 2.
             if let CallerClass::Caller { target, .. } = caller {
                 return if matches!(policy, Some(p) if p.binding == *target) {

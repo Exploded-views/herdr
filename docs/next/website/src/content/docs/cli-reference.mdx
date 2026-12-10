@@ -430,6 +430,7 @@ A fork-only feature. A named caller holds a secret token and may send input only
 
 ```bash
 herdr access caller add <name> --target-pane ID --token-file PATH
+herdr access caller add <name> --host-prompt --token-file PATH
 herdr access caller list
 herdr access caller rotate <name> --token-file PATH
 herdr access caller retarget <name> --target-pane ID
@@ -437,6 +438,8 @@ herdr access caller remove <name>
 ```
 
 Names match `[a-z0-9][a-z0-9_-]{0,63}`. `add` creates the token file with mode 0600 and refuses a file that already exists; it prints the binding id (`acc_...`) and never the token. `rotate` writes the new token to a private temporary file and renames it over the old one; the old token stops working. Only a sha256 of each token is kept, in `access-callers.json` (mode 0600) in the herdr data directory. `retarget` moves a caller to another pane that holds a policy.
+
+A host-prompt caller (`--host-prompt`, no `--target-pane`) is the waker: its one token may send `agent prompt`, and nothing else, to any agent pane on this host that has a name, from this host. It is refused over SSH, for an agent that herdr sees as blocked, for this node's bridge (under `remote_input = "bridge-only"`), for a pane whose wake setting is `deny`, and for every other input method and every `access.*` method; from another host the grant does not apply, and the request is judged like any other remote one. It passes the pane's `accept_from` list and its `human-only` mode on purpose. Its name shares one namespace with the other callers; `rotate` and `remove` work on it, `retarget` is refused, and `list` shows its binding as `host-prompt` with no pane. Any process at the same uid that can read its token file can act as it, within that rule.
 
 ### Presenting a token
 
@@ -460,13 +463,15 @@ Every bound pane has a binding id (`acc_` and 32 hex digits). An agent target th
 A fork-only feature. Only a caller outside every pane may change a pane's policy.
 
 ```bash
-herdr access pane set <pane> [--accept-from LIST] [--input-mode MODE]
+herdr access pane set <pane> [--accept-from LIST] [--input-mode MODE] [--wake allow|deny]
 herdr access pane get <pane>
 ```
 
 `LIST` is `any`, or a comma-separated or repeated list of `none`, `outside` and `caller:<name>`. `set` binds the policy (keeping the pane's binding id if it has one); `any` removes it and opens the pane on purpose; callers bound to the old binding stay dangling (and refused) until you re-run `access caller retarget`. `get` is open to every caller and shows the whole `accept_from` list, including caller names such as `caller:ops`. Both print one line: the pane, its binding id (`-` when it has none), the list (`any` when it has no policy), the input mode, and `explicit` when an admin set that mode on purpose with `--input-mode` (even to `any`; the sticky default then leaves it alone, until the agent it was set for is released, exits, is renamed or is replaced by another, or a new agent is started in the pane; a pane marked while empty drops it when the first agent arrives, and a restored pane keeps it only if the same agent session is back; a new run of the same kind, or a session that cannot be matched, drops it) or `default`. An `input_mode` in the config that cannot be read counts as `human-only`, with a diagnostic. The API methods are `access.pane.set` and `access.pane.get`.
 
 `MODE` is `any` (the default) or `human-only`. `human-only` keeps a pane to typed input: input sent through the herdr API (`agent prompt`, `agent send-keys`, `agent start`, `pane send-text`, `pane send-keys`, `pane run`) is refused, whoever sends it, and client input (typing, mouse reports and image paste from a TUI, attached or not) is taken only from a client outside every pane. A TUI that runs inside a pane, or a client that is not shown to be outside, is refused with the same text. The refusal is immediate and final; nothing is held for approval. Every bridge-guard refusal (an `agent start` under the bridge's name into a pane that has a mode, an `agent rename` to that name, and `access pane set --input-mode` on the bridge) uses the error code `access_bridge_input_mode` and the bridge text; every other refusal uses `access_denied`. The mode is checked after the pane's `--accept-from` list, so a request that list refuses keeps the list's refusal text. It is independent of the list: `pane set <pane> --input-mode human-only` leaves who the pane accepts from as it is, and a pane can have a mode and no policy. `flag` is not available in v1. Only a caller outside every pane may set a mode. The mode is saved with the session. `[access.default]` and `[access.<name>]` accept `input_mode = "human-only"` next to `accept_from` (or alone), bound with the sticky default and at `agent start <name>`. The agent that is this node's bridge (`[access] bridge_agent`, under `remote_input = "bridge-only"`) receives by API by design, so its mode must stay `any`: a config entry for it is a diagnostic and is ignored, and setting, starting or renaming a pane into that state is refused.
+
+`--wake deny` keeps the host-prompt caller (the waker) out of the pane; `--wake allow` lets it in. The pane's own setting wins, then `[access.<agent name>] wake`, then `[access.default] wake`, else `allow`; a value that cannot be read counts as `deny`, with a diagnostic, and a section that sets only `wake` binds no policy. The setting is saved with the session and survives an agent rename, which a name-keyed section does not. The host-prompt caller passes `human-only`, so a pane that must take typed input only sets both `--input-mode human-only` and `--wake deny`. `access.pane.get` returns the wake setting as decided now (`wake`) and whether the pane's own setting decided it (`wake_explicit`); the printed `pane get` line is unchanged.
 
 What the mode can tell: input sent through the herdr API from keystrokes typed at a client. It does not tell the owner from an agent that drives a TUI from outside every pane (`expect`, `script`, or a remote `herdr --remote`); that client counts as the owner. A process that escapes its pane's ancestry (`setsid`, `tmux`) and then attaches counts as outside too. Input that reaches a PTY outside herdr (`TIOCSTI`, `ptrace`) is not seen. Popup input is logged but never moded.
 

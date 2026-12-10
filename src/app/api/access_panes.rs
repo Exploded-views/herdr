@@ -4,7 +4,7 @@
 //! pane), `get` is open. Nothing here handles a token.
 
 use super::responses;
-use crate::access::policy::{parse_accept_from, parse_input_mode, AcceptFrom};
+use crate::access::policy::{parse_accept_from, parse_input_mode, parse_wake, AcceptFrom};
 use crate::api::schema::{AccessPaneGetParams, AccessPaneSetParams, ResponseResult};
 use crate::app::App;
 use crate::terminal::TerminalId;
@@ -68,8 +68,12 @@ impl App {
                 accept_from,
                 input_mode,
                 input_mode_explicit,
-                wake: "allow".to_string(),
-                wake_explicit: false,
+                wake: self.wake_for(terminal).as_str().to_string(),
+                wake_explicit: self
+                    .state
+                    .terminals
+                    .get(terminal)
+                    .is_some_and(|state| state.wake.is_some()),
             },
         )
     }
@@ -98,6 +102,11 @@ impl App {
             }
             None => None,
         };
+        let wake = match params.wake.as_deref().map(parse_wake) {
+            Some(Ok(wake)) => Some(wake),
+            Some(Err(message)) => return responses::encode_error(id, "invalid_wake", message),
+            None => None,
+        };
         // The bridge receives by API by design: its pane stays `any`.
         if mode.is_some_and(|mode| !mode.is_any()) {
             let bridge = self
@@ -114,11 +123,11 @@ impl App {
                 );
             }
         }
-        if accept.is_none() && mode.is_none() {
+        if accept.is_none() && mode.is_none() && wake.is_none() {
             return responses::encode_error(
                 id,
                 "access_pane_set_empty",
-                "set needs accept_from, input_mode or both",
+                "set needs accept_from, input_mode or wake",
             );
         }
         // An admin touching access at all arms the handoff latch, even to open a pane.
@@ -158,6 +167,20 @@ impl App {
                 if changed {
                     self.state.mark_session_dirty();
                 }
+            }
+        }
+        if let Some(wake) = wake {
+            let changed = self
+                .state
+                .terminals
+                .get_mut(&terminal)
+                .is_some_and(|state| {
+                    let changed = state.wake != Some(wake);
+                    state.wake = Some(wake);
+                    changed
+                });
+            if changed {
+                self.state.mark_session_dirty();
             }
         }
         self.schedule_session_save();

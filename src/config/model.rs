@@ -1082,8 +1082,9 @@ pub struct AccessSection {
     /// "any" (default) or "human-only". May be set without `accept_from`.
     pub input_mode: Option<String>,
     /// "allow" (default) or "deny": whether the host-prompt caller (the waker) may prompt the
-    /// pane. May be set alone; a section with only `wake` binds no policy.
-    pub wake: Option<String>,
+    /// pane. May be set alone; a section with only `wake` binds no policy. Read as any TOML value
+    /// so that a value of the wrong type fails closed (deny) instead of dropping the section.
+    pub wake: Option<toml::Value>,
 }
 
 /// `[access]`: scalar node keys plus `[access.<name>]` tables. Resolved once at
@@ -1282,8 +1283,34 @@ impl AccessConfig {
                     Some(crate::access::policy::InputMode::HumanOnly)
                 }
             };
-            // A section with only an `input_mode` binds no policy.
-            let mode_only = section.accept_from.is_empty() && section.input_mode.is_some();
+            // A wake setting that can't be read fails closed to `deny`.
+            let wake = match section.wake.as_ref() {
+                None => None,
+                Some(toml::Value::String(text)) => match crate::access::policy::parse_wake(text) {
+                    Ok(wake) => Some(wake),
+                    Err(err) => {
+                        out.diagnostics
+                            .push(format!("access.{name}.wake: {err}; using \"deny\""));
+                        Some(crate::access::policy::WakeSetting::Deny)
+                    }
+                },
+                Some(other) => {
+                    out.diagnostics.push(format!(
+                        "access.{name}.wake must be \"allow\" or \"deny\" (got {other}); using \"deny\""
+                    ));
+                    Some(crate::access::policy::WakeSetting::Deny)
+                }
+            };
+            if let Some(wake) = wake {
+                if name == "default" {
+                    out.wake.default = wake;
+                } else {
+                    out.wake.by_name.insert(name.clone(), wake);
+                }
+            }
+            // A section with only an `input_mode` or a `wake` binds no policy.
+            let mode_only = section.accept_from.is_empty()
+                && (section.input_mode.is_some() || section.wake.is_some());
             if let Some(mode) = mode {
                 if name == "default" {
                     out.defaults.default_mode = mode;

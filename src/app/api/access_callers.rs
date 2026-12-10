@@ -77,6 +77,9 @@ impl App {
     }
 
     fn binding_of_caller(&self, name: &str) -> String {
+        if self.state.access_callers.is_host_prompt(name) {
+            return "host-prompt".to_string();
+        }
         self.state
             .access_callers
             .callers()
@@ -106,15 +109,31 @@ impl App {
         id: String,
         params: AccessCallerAddParams,
     ) -> String {
-        let result = self
-            .binding_of_pane(&params.target_pane)
-            .and_then(|binding| {
-                self.change_callers(|registry| {
-                    registry
-                        .add(&params.name, binding)
-                        .map_err(|err| io_failure(&err))
+        let result = if params.host_prompt {
+            if !params.target_pane.is_empty() {
+                return Self::failure(
+                    id,
+                    (
+                        "invalid_params",
+                        "a host-prompt caller takes no target_pane".to_string(),
+                    ),
+                );
+            }
+            self.change_callers(|registry| {
+                registry
+                    .add_host_prompt(&params.name)
+                    .map_err(|err| io_failure(&err))
+            })
+        } else {
+            self.binding_of_pane(&params.target_pane)
+                .and_then(|binding| {
+                    self.change_callers(|registry| {
+                        registry
+                            .add(&params.name, binding)
+                            .map_err(|err| io_failure(&err))
+                    })
                 })
-            });
+        };
         match result {
             Ok(token) => {
                 tracing::info!(name = %params.name, "access caller added");
@@ -125,16 +144,23 @@ impl App {
     }
 
     pub(super) fn handle_access_caller_list(&self, id: String) -> String {
-        let callers = self
-            .state
-            .access_callers
-            .callers()
-            .map(|(name, binding)| AccessCallerInfo {
-                name: name.to_string(),
-                binding: binding.to_string(),
-                pane_id: self.public_pane_id_of_binding(binding),
-            })
-            .collect();
+        let callers =
+            self.state
+                .access_callers
+                .callers()
+                .map(|(name, binding)| AccessCallerInfo {
+                    name: name.to_string(),
+                    binding: binding.to_string(),
+                    pane_id: self.public_pane_id_of_binding(binding),
+                })
+                .chain(self.state.access_callers.host_prompt_callers().map(|name| {
+                    AccessCallerInfo {
+                        name: name.to_string(),
+                        binding: "host-prompt".to_string(),
+                        pane_id: None,
+                    }
+                }))
+                .collect();
         responses::encode_success(id, ResponseResult::AccessCallers { callers })
     }
 
@@ -161,6 +187,18 @@ impl App {
         id: String,
         params: AccessCallerRetargetParams,
     ) -> String {
+        if self.state.access_callers.is_host_prompt(&params.name) {
+            return Self::failure(
+                id,
+                (
+                    "invalid_params",
+                    format!(
+                        "caller {} is a host-prompt caller and has no target pane",
+                        params.name
+                    ),
+                ),
+            );
+        }
         let result = self
             .binding_of_pane(&params.target_pane)
             .and_then(|binding| {

@@ -32,6 +32,12 @@ The full list, with each change marked *upstream candidate* or *fork-only*, is b
 
 ## Unreleased
 
+- A host-prompt caller (the waker). `herdr access caller add <name> --host-prompt --token-file
+  PATH` registers one token for the host that may send `agent prompt`, and nothing else, to any
+  named agent pane on this host, from this host; it passes a pane's `accept_from` and
+  `human-only` mode on purpose and is never an admin. A pane opts out with `wake = "deny"`
+  (`access pane set --wake`, or `[access.<name>]`/`[access.default] wake`). See the Limits in
+  docs/fork.md for what it does not protect against. *fork-only*
 - `herdr --version` stays identical to upstream's (`herdr 0.9.5`). The fork identity is in
   `herdr status` instead. The tagged line (`herdr 0.9.5 (fork v0.9.5-ev.3)`) is deferred until
   crewkit accepts `herdr X.Y.Z (fork vTAG)`; it is one constant (`VERSION_LINE_NAMES_FORK`). *fork-only*

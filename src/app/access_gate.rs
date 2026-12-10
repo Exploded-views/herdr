@@ -11,8 +11,9 @@
 use crate::access::caller::{classify, Caller};
 use crate::access::input_log::InputPath;
 use crate::access::policy::{
-    check_input_mode, decide, is_looser, parse_accept_from, AcceptFrom, AccessDenied, AccessPolicy,
-    CallerClass, GateTarget, InputMode, RemoteInput, RemoteOwnerTui,
+    check_input_mode, decide, decide_host_prompt, is_looser, parse_accept_from, AcceptFrom,
+    AccessDenied, AccessPolicy, CallerClass, GateTarget, HostPromptPane, InputMode, RemoteInput,
+    RemoteOwnerTui,
 };
 use crate::api::schema::{AccessClass, AgentStartParams, Method};
 use crate::terminal::TerminalId;
@@ -108,6 +109,10 @@ impl App {
     /// the caller carries no token, and remote input is not bridge-only.
     fn access_gate_idle(&self, caller: &Caller) -> bool {
         let carries_token = matches!(caller, Caller::Peer { token: Some(_), .. });
+        // Tests that hand in a host-prompt class directly stand for a caller with a token.
+        #[cfg(test)]
+        let carries_token =
+            carries_token || matches!(caller, Caller::Classified(CallerClass::HostPrompt { .. }));
         !carries_token
             && self.state.remote_settings.input != RemoteInput::BridgeOnly
             && !self.any_access_protected()
@@ -151,7 +156,16 @@ impl App {
                 let token_match = token
                     .as_deref()
                     .and_then(|token| self.match_caller_token(token));
-                classify(lineage, *remote, &panes, std::process::id(), token_match)
+                let class = classify(lineage, *remote, &panes, std::process::id(), token_match);
+                match (class, token.as_deref()) {
+                    (CallerClass::Outside { via_ssh }, Some(token)) => {
+                        match self.state.access_callers.lookup_host_prompt(token) {
+                            Some(name) => CallerClass::HostPrompt { name, via_ssh },
+                            None => CallerClass::Outside { via_ssh },
+                        }
+                    }
+                    (class, _) => class,
+                }
             }
         }
     }
@@ -194,6 +208,23 @@ impl App {
         self.check_access_logging(method, caller, Some(last))
     }
 
+    /// What `decide_host_prompt` needs to know about the target pane.
+    fn host_prompt_pane(&self, target: &GateTarget<'_>) -> Option<HostPromptPane<'_>> {
+        let (GateTarget::Input { terminal, .. } | GateTarget::PaneControl { terminal, .. }) =
+            target
+        else {
+            return None;
+        };
+        let state = self.state.terminals.get(*terminal)?;
+        let agent_name = state.agent_name.as_deref();
+        Some(HostPromptPane {
+            agent_name,
+            blocked: state.state == crate::detect::AgentState::Blocked,
+            wake: self.wake_for(terminal),
+            is_bridge: agent_name.is_some_and(|name| self.state.is_bridge_name(name)),
+        })
+    }
+
     fn check_access_logging(
         &self,
         method: &Method,
@@ -234,7 +265,17 @@ impl App {
         }
         // A loosening start must pass the pane's own rule and the admin rule.
         // The pane rule answers first.
-        let pane_result = decide(&target, &class, &self.state.remote_settings);
+        let host_prompt = matches!(class, CallerClass::HostPrompt { .. });
+        let pane_result = if host_prompt {
+            decide_host_prompt(
+                &target,
+                matches!(method, Method::AgentPrompt(_)),
+                self.host_prompt_pane(&target),
+                &class,
+            )
+        } else {
+            decide(&target, &class, &self.state.remote_settings)
+        };
         let admin_result = if self.start_escalates(method) {
             decide(
                 &GateTarget::AccessAdmin,
@@ -248,7 +289,13 @@ impl App {
         let result = pane_result
             .and(admin_result)
             .and_then(|()| self.bridge_start_check(method, &target))
-            .and_then(|()| self.input_mode_check(&target, &class, InputPath::Api));
+            .and_then(|()| {
+                if host_prompt {
+                    Ok(())
+                } else {
+                    self.input_mode_check(&target, &class, InputPath::Api)
+                }
+            });
         if let (true, Some(last)) = (logs_input, log) {
             if let GateTarget::Input {
                 label, terminal, ..

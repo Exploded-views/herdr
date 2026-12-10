@@ -131,6 +131,7 @@ Access policies are opt-in. No input is gated until you set one, either on a pan
 - `herdr access pane set <pane> --input-mode human-only` lets only a person at a TUI outside every pane type into that pane.
 - `[access.default]` and `[access.<name>]` tables with `accept_from` bind a default policy when an agent is first detected, so they cover more than one pane at a time.
 - `herdr access caller add <name> --target-pane ID --token-file PATH` gives a named sender a token bound to one pane. The pane must already have a policy that lists `caller:<name>`, and only a caller outside every pane may run it. See "Access callers" in the [CLI reference](next/website/src/content/docs/cli-reference.mdx).
+- `herdr access caller add <name> --host-prompt --token-file PATH` registers a host-prompt caller (the waker): one token for this host that may send `agent prompt`, and nothing else, to any named agent pane on this host, from this host. It passes a pane's `accept_from` list and its `human-only` mode on purpose. A pane opts out with `wake = "deny"` (see the Limits). Only a caller outside every pane may run it.
 
 Changes to `[access]` are read when the server starts. `herdr server reload-config` does not apply them, so restart the server after any `[access]` edit (and drain first, as below).
 
@@ -284,6 +285,35 @@ stop a process that sets out to get around it:
   SSH counts as outside only under `remote_owner_tui = "allow"`.
 - "The human" can't be identified. A client outside every pane is treated as the human, and
   a daemonized process looks the same.
+- **The host-prompt caller (the waker).** One token (`access caller add <name> --host-prompt`)
+  may send `agent prompt`, and only that, to any pane with an agent name on this host. It is
+  refused over SSH, for an agent herdr sees as blocked (a dialog), for this node's bridge (under
+  `remote_input = "bridge-only"`, as everywhere in the fork), for a pane that opted out, and for
+  every other input method and every `access.*` method. From another host the grant does not
+  apply: the token is ignored and the request is judged like any other remote one. It passes the pane's `accept_from` list and its `human-only` mode on
+  purpose; every other sender still meets them as before. A pane opts out with `wake = "deny"`:
+  its own setting (`herdr access pane set <pane> --wake deny`, outside only, saved with the
+  session) wins, then `[access.<agent name>] wake`, then `[access.default] wake`, else
+  `allow`. A value that can't be read, or is not a string, counts as `deny`, in the config and in
+  a saved session; a
+  section that sets only `wake` binds no policy. A pane that must take typed input only sets
+  `human-only` and `wake = "deny"`. Its limits:
+  - The token file is mode 0600 and meant for the waker alone, but any process at the same
+    uid can read it and act as the waker, within the rule above: a prompt, into a named pane,
+    from this host. herdr never puts a caller token file in a pane's environment.
+  - `agent rename` and `pane report-agent` are open to every caller today, so a process can
+    change what the rule reads. It can rename the bridge so it no longer counts as the
+    bridge, rename a pane out of an `[access.<name>] wake = "deny"` section, name an unnamed
+    pane, or report an agent as not blocked while a dialog is open. `access pane set --wake
+    deny` is stored on the pane and survives a rename, so it is the robust opt-out. The waker
+    types only its own fixed wake line, so a process can steer where and when it types, not
+    what. `agent prompt` always types the text and then a delayed Enter, and Enter can answer a
+    dialog; the blocked check runs when the request arrives, so a dialog that opens before the
+    Enter can still take it. The waker must check the pane's screen for a dialog before it
+    prompts, and when unsure must not prompt at all. Refusing a rename or report aimed at
+    another protected pane is planned next.
+  - Which list a presented token matched (a pane caller or the host-prompt caller) can show in
+    the response time. Tokens are 256-bit random values, so this does not help guess one.
 
 **Known bypasses in v1.** These are scheduled for v1.1 or left to upstream:
 

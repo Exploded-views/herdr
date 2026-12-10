@@ -8,15 +8,20 @@ mod log;
 
 const HELP: &str = "Usage:
   herdr access caller add <name> --target-pane <pane> --token-file <path>
+  herdr access caller add <name> --host-prompt --token-file <path>
   herdr access caller list
   herdr access caller rotate <name> --token-file <path>
   herdr access caller retarget <name> --target-pane <pane>
   herdr access caller remove <name>
-  herdr access pane set <pane> [--accept-from <list>] [--input-mode <mode>]
+  herdr access pane set <pane> [--accept-from <list>] [--input-mode <mode>] [--wake allow|deny]
   herdr access pane get <pane>
   herdr access log [--limit N] [--json] [--file]
 
 A caller holds a secret token and may send input only to the pane it is bound to.
+A host-prompt caller (--host-prompt) is the waker: its one token may send only
+`agent prompt`, to any named agent pane on this host, from this host, unless the agent is
+blocked, the pane is the bridge (under bridge-only), or the pane opted out with `wake = deny`. It
+passes the pane's allow-list and human-only mode on purpose. It is never an admin.
 The token is written to the token file (mode 0600) and is never printed.
 `add` refuses a token file that already exists. `rotate` replaces the file, and
 the old token stops working.
@@ -168,12 +173,30 @@ fn run_caller(
         Ok(parsed) => parsed,
         Err(message) => return usage(err, &message),
     };
+    if parsed.wake.is_some() {
+        return usage(err, "--wake is only for access pane set");
+    }
+    if parsed.host_prompt && action != "add" {
+        return usage(err, "--host-prompt is only for access caller add");
+    }
     match action {
         "add" => {
+            if parsed.host_prompt && parsed.target_pane.is_some() {
+                return usage(err, "--host-prompt takes no --target-pane");
+            }
+            let host_prompt = parsed.host_prompt;
+            let target_pane = if host_prompt {
+                Some(String::new())
+            } else {
+                parsed.target_pane
+            };
             let (Some(name), Some(target_pane), Some(token_file)) =
-                (parsed.name, parsed.target_pane, parsed.token_file)
+                (parsed.name, target_pane, parsed.token_file)
             else {
-                return usage(err, "add needs <name>, --target-pane and --token-file");
+                return usage(
+                    err,
+                    "add needs <name>, --target-pane (or --host-prompt) and --token-file",
+                );
             };
             // Claim the file first: an existing one is refused before the
             // server is asked for a token that would then have nowhere to go.
@@ -195,7 +218,7 @@ fn run_caller(
                     crate::api::schema::AccessCallerAddParams {
                         name,
                         target_pane,
-                        host_prompt: false,
+                        host_prompt,
                     },
                 )),
             );
@@ -281,30 +304,35 @@ fn run_pane(
         Ok(parsed) => parsed,
         Err(message) => return usage(err, &message),
     };
-    if parsed.target_pane.is_some() || parsed.token_file.is_some() {
+    if parsed.target_pane.is_some() || parsed.token_file.is_some() || parsed.host_prompt {
         return usage(
             err,
-            "access pane takes only <pane>, --accept-from and --input-mode",
+            "access pane takes only <pane>, --accept-from, --input-mode and --wake",
         );
     }
     let method = match action {
         "set" => match (
             parsed.name,
-            parsed.accept_from.is_empty() && parsed.input_mode.is_none(),
+            parsed.accept_from.is_empty() && parsed.input_mode.is_none() && parsed.wake.is_none(),
         ) {
             (Some(pane_id), false) => {
                 Method::AccessPaneSet(crate::api::schema::AccessPaneSetParams {
                     pane_id,
                     accept_from: (!parsed.accept_from.is_empty()).then_some(parsed.accept_from),
                     input_mode: parsed.input_mode,
-                    wake: None,
+                    wake: parsed.wake,
                 })
             }
-            _ => return usage(err, "set needs <pane> and --accept-from or --input-mode"),
+            _ => {
+                return usage(
+                    err,
+                    "set needs <pane> and --accept-from, --input-mode or --wake",
+                )
+            }
         },
         "get" => match (
             parsed.name,
-            parsed.accept_from.is_empty() && parsed.input_mode.is_none(),
+            parsed.accept_from.is_empty() && parsed.input_mode.is_none() && parsed.wake.is_none(),
         ) {
             (Some(pane_id), true) => {
                 Method::AccessPaneGet(crate::api::schema::AccessPaneGetParams { pane_id })
@@ -312,7 +340,7 @@ fn run_pane(
             _ => {
                 return usage(
                     err,
-                    "get needs <pane> and takes no --accept-from or --input-mode",
+                    "get needs <pane> and takes no --accept-from, --input-mode or --wake",
                 )
             }
         },
@@ -326,6 +354,7 @@ fn run_pane(
             accept_from,
             input_mode,
             input_mode_explicit,
+            // The wake setting is in the API result; the text columns stay as they were.
             ..
         }) => {
             writeln!(

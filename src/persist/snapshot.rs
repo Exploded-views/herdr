@@ -137,7 +137,11 @@ pub struct PaneSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) input_mode_mark_session: Option<String>,
     /// The pane's own wake setting; missing means the config decides.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_wake"
+    )]
     pub(crate) wake: Option<crate::access::policy::WakeSetting>,
 }
 
@@ -154,6 +158,28 @@ where
         Err(err) => {
             tracing::warn!(%err, "saved pane input mode is malformed; restoring the pane human-only");
             Ok(InputMode::HumanOnly)
+        }
+    }
+}
+
+/// An unreadable `wake` must not cost the session, and must not open the pane to the waker:
+/// it restores as `deny`.
+fn lenient_wake<'de, D>(
+    deserializer: D,
+) -> Result<Option<crate::access::policy::WakeSetting>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use crate::access::policy::WakeSetting;
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    match serde_json::from_value::<WakeSetting>(value) {
+        Ok(wake) => Ok(Some(wake)),
+        Err(err) => {
+            tracing::warn!(%err, "saved pane wake setting is malformed; restoring the pane with wake deny");
+            Ok(Some(WakeSetting::Deny))
         }
     }
 }
@@ -434,6 +460,7 @@ fn capture_tab(
             terminal.and_then(|terminal| terminal.input_mode_mark_owner.clone());
         let input_mode_mark_session =
             terminal.and_then(|terminal| terminal.input_mode_mark_session.clone());
+        let wake = terminal.and_then(|terminal| terminal.wake);
         let agent_session = terminal.and_then(|terminal| {
             if let Some(authority) = terminal.hook_authority.as_ref() {
                 if let Some(session_ref) = authority.session_ref.as_ref() {
@@ -478,7 +505,7 @@ fn capture_tab(
                 input_mode_set_explicitly,
                 input_mode_mark_owner,
                 input_mode_mark_session,
-                wake: None,
+                wake,
             },
         );
     }

@@ -455,6 +455,7 @@ fn unavailable_restored_terminal(
         terminal.access = pane.access.clone();
         terminal.access_opened_explicitly = pane.access_opened_explicitly;
         terminal.input_mode = pane.input_mode;
+        terminal.wake = pane.wake;
         terminal.restore_input_mode_mark(
             pane.input_mode_set_explicitly,
             pane.input_mode_mark_owner.clone(),
@@ -606,6 +607,7 @@ fn restore_tab(
             terminal.access_opened_explicitly =
                 saved_pane.is_some_and(|pane| pane.access_opened_explicitly);
             terminal.input_mode = saved_pane.map_or_else(Default::default, |pane| pane.input_mode);
+            terminal.wake = saved_pane.and_then(|pane| pane.wake);
             terminal.restore_input_mode_mark(
                 saved_pane.is_some_and(|pane| pane.input_mode_set_explicitly),
                 saved_pane.and_then(|pane| pane.input_mode_mark_owner.clone()),
@@ -711,6 +713,7 @@ fn restore_tab(
                     saved_pane.is_some_and(|pane| pane.access_opened_explicitly);
                 terminal.input_mode =
                     saved_pane.map_or_else(Default::default, |pane| pane.input_mode);
+                terminal.wake = saved_pane.and_then(|pane| pane.wake);
                 terminal.restore_input_mode_mark(
                     saved_pane.is_some_and(|pane| pane.input_mode_set_explicitly),
                     saved_pane.and_then(|pane| pane.input_mode_mark_owner.clone()),
