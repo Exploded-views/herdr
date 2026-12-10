@@ -1,0 +1,14 @@
+# herdr-fork: mutant WG-M7: a host-prompt caller protects only named panes. Unofficial stopgap; see FORK.md.
+diff --git a/src/app/access_gate.rs b/src/app/access_gate.rs
+index 8443c27b..666ba3fc 100644
+--- a/src/app/access_gate.rs
++++ b/src/app/access_gate.rs
+@@ -258,7 +258,7 @@ impl App {
+             || !state.input_mode.is_any()
+             || self.wake_for(terminal) == WakeSetting::Deny
+             || agent_name.is_some_and(|name| self.state.is_bridge_name(name))
+-            || self.state.access_callers.has_host_prompt()
++            || (agent_name.is_some() && self.state.access_callers.has_host_prompt())
+     }
+ 
+     /// True when `method` is a rename whose new name is one the access rules trust: this

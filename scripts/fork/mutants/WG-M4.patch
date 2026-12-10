@@ -1,13 +1,13 @@
 # herdr-fork: mutant WG-M4: a config wake deny does not protect the pane. Unofficial stopgap; see FORK.md.
 diff --git a/src/app/access_gate.rs b/src/app/access_gate.rs
-index fb43eeeb..c6a2b1a4 100644
+index 8443c27b..92d8a611 100644
 --- a/src/app/access_gate.rs
 +++ b/src/app/access_gate.rs
-@@ -254,7 +254,6 @@ impl App {
+@@ -256,7 +256,6 @@ impl App {
          let agent_name = state.agent_name.as_deref();
          state.access.is_some()
              || !state.input_mode.is_any()
 -            || self.wake_for(terminal) == WakeSetting::Deny
              || agent_name.is_some_and(|name| self.state.is_bridge_name(name))
-             || (agent_name.is_some() && self.state.access_callers.has_host_prompt())
+             || self.state.access_callers.has_host_prompt()
      }

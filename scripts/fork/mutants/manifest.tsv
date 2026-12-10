@@ -166,3 +166,7 @@ WG-M2	WG-M2.patch	test(while_a_host_prompt_caller_exists_every_named_pane_is_pro
 WG-M3	WG-M3.patch	test(while_a_host_prompt_caller_exists_every_named_pane_is_protected)
 WG-M4	WG-M4.patch	test(identity_change_on_a_pane_that_opted_out_of_the_waker_is_refused)
 WG-M5	WG-M5.patch	test(a_skipped_section_that_holds_a_wake_key_fails_closed)
+WG-M6	WG-M6.patch	test(identity_change_on_a_policy_pane_is_refused_from_another_pane)
+WG-M7	WG-M7.patch	test(an_unnamed_pane_is_protected_while_a_host_prompt_caller_exists)
+WG-M8	WG-M8.patch	test(a_rename_into_the_bridge_name_needs_the_owner)
+WG-M9	WG-M9.patch	test(a_rename_into_a_name_the_config_names_needs_the_owner)
