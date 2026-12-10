@@ -233,6 +233,7 @@ impl App {
             Method::PaneReportAgentSession(p) => self.parsed_pane_gate_target(&p.pane_id),
             Method::PaneReportMetadata(p) => self.parsed_pane_gate_target(&p.pane_id),
             Method::PaneClearAgentAuthority(p) => self.parsed_pane_gate_target(&p.pane_id),
+            Method::PaneReleaseAgent(p) => self.parsed_pane_gate_target(&p.pane_id),
             _ => return None,
         };
         match target {
@@ -246,7 +247,8 @@ impl App {
         }
     }
 
-    /// True when the pane's identity is something the access rules read.
+    /// True when the pane's identity is something the access rules read. While a host-prompt
+    /// caller is registered, every pane is protected, named or not.
     fn identity_protected(&self, terminal: &TerminalId) -> bool {
         let Some(state) = self.state.terminals.get(terminal) else {
             return false;
@@ -256,7 +258,24 @@ impl App {
             || !state.input_mode.is_any()
             || self.wake_for(terminal) == WakeSetting::Deny
             || agent_name.is_some_and(|name| self.state.is_bridge_name(name))
-            || (agent_name.is_some() && self.state.access_callers.has_host_prompt())
+            || self.state.access_callers.has_host_prompt()
+    }
+
+    /// True when `method` is a rename whose new name is one the access rules trust: this
+    /// node's bridge (under bridge-only) or a name with its own `[access.<name>]` policy,
+    /// input mode or wake setting. Such a rename needs the pane's owner even when the pane
+    /// is not protected now.
+    fn renames_into_a_protected_name(&self, method: &Method) -> bool {
+        let Method::AgentRename(params) = method else {
+            return false;
+        };
+        let Some(name) = params.name.as_deref() else {
+            return false;
+        };
+        self.state.is_bridge_name(name)
+            || self.state.access_defaults.by_name.contains_key(name)
+            || self.state.access_defaults.mode_by_name.contains_key(name)
+            || self.state.access_wake.by_name.contains_key(name)
     }
 
     fn check_access_logging(
@@ -268,9 +287,9 @@ impl App {
         let operation = method.operation();
         // An identity change aimed at a protected pane is checked even when the gate is
         // otherwise idle: the waker's rule reads the pane's name and state.
-        let identity = self
-            .identity_target(method)
-            .filter(|(_, terminal)| self.identity_protected(terminal));
+        let identity = self.identity_target(method).filter(|(_, terminal)| {
+            self.identity_protected(terminal) || self.renames_into_a_protected_name(method)
+        });
         // The gate is active for this request: protection has been seen. One-way.
         if !self.access_gate_idle(caller) {
             self.state.latch_access_seen();

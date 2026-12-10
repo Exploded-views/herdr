@@ -303,20 +303,23 @@ stop a process that sets out to get around it:
     uid can read it and act as the waker, within the rule above: a prompt, into a named pane,
     from this host. herdr never puts a caller token file in a pane's environment.
   - The rule reads the pane's agent name and state, which `agent rename`, `pane report-agent`,
-    `pane report-agent-session`, `pane report-metadata` and `pane clear-agent-authority`
-    change. Aimed at a protected pane, these are refused from another pane, an unknown or
-    remote caller, the host-prompt caller, and a named caller bound to a different pane; the
-    pane's own process, a caller outside every pane and a caller bound to that pane may still
-    send them. A pane is protected when it holds a policy, its input mode is not `any`, its
-    wake setting is `deny` (by its own setting, its agent name or the default), it is the
-    bridge under bridge-only, or, while a host-prompt caller is registered, it has an agent
-    name. So on a host with a waker, renaming or reporting for another named pane from a
-    pane's shell is refused: run it from a terminal outside every pane.
+    `pane report-agent-session`, `pane report-metadata`, `pane clear-agent-authority` and
+    `pane release-agent` change. Aimed at a protected pane, these are refused from another
+    pane, an unknown or remote caller, the host-prompt caller, and a named caller bound to a
+    different pane; the pane's own process, a caller outside every pane and a caller bound to
+    that pane may still send them. A pane is protected when it holds a policy, its input mode
+    is not `any`, its wake setting is `deny` (by its own setting, its agent name or the
+    default), it is the bridge under bridge-only, or a host-prompt caller is registered (then
+    every pane is, named or not). A rename whose new name is this node's bridge (under
+    bridge-only) or has its own `[access.<name>]` section needs the pane's owner too. So on a
+    host with a waker, renaming, naming or reporting for another pane from a pane's shell is
+    refused: run it from a terminal outside every pane.
   - That stops a pane's agent from changing another pane directly, not a determined one. A
     caller outside every pane is still allowed, and an agent can start a process outside its
     pane's lineage (launchd, `at`, a new tmux window and the like), which herdr then sees as
-    outside. A pane without an agent name stays open, so a process can name it.
-    `access pane set --wake deny` is stored on the pane and survives a rename, so it is the
+    outside. On a host without a waker, a pane that is not protected and an ordinary new name
+    stay open, as before. `access pane set --wake deny` is stored on the pane and survives a
+    rename, so it is the
     robust opt-out.
   - The waker types only its own fixed wake line, so a process that can still change what
     the rule reads steers where and when it types, not what. `agent prompt` always types the
