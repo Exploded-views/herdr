@@ -2649,14 +2649,13 @@ mod tests {
         (app, id)
     }
 
-    /// The six methods that change what herdr believes about a pane (rename, report, session
-    /// report, metadata, clear authority and release), aimed at `pane` (a public pane id) or, for
+    /// The five methods that change what herdr believes about a pane (rename, report, session
+    /// report, clear authority and release), aimed at `pane` (a public pane id) or, for
     /// a rename, at the agent target `pane`.
     fn identity_methods(pane: &str) -> Vec<Method> {
         use crate::api::schema::{
             AgentRenameParams, PaneAgentState, PaneClearAgentAuthorityParams,
             PaneReleaseAgentParams, PaneReportAgentParams, PaneReportAgentSessionParams,
-            PaneReportMetadataParams,
         };
         vec![
             Method::AgentRename(AgentRenameParams {
@@ -2684,21 +2683,6 @@ mod tests {
                 session_start_source: None,
                 resume_argv: None,
             }),
-            Method::PaneReportMetadata(PaneReportMetadataParams {
-                pane_id: pane.into(),
-                source: "user:metadata.test-1".into(),
-                agent: None,
-                applies_to_source: None,
-                title: Some("activity".into()),
-                display_agent: None,
-                state_labels: std::collections::HashMap::new(),
-                tokens: std::collections::HashMap::new(),
-                clear_title: false,
-                clear_display_agent: false,
-                clear_state_labels: false,
-                seq: None,
-                ttl_ms: None,
-            }),
             Method::PaneClearAgentAuthority(PaneClearAgentAuthorityParams {
                 pane_id: pane.into(),
                 source: Some("test".into()),
@@ -2711,6 +2695,27 @@ mod tests {
                 seq: None,
             }),
         ]
+    }
+
+    /// A metadata report (title only) aimed at `pane`. It changes only what a person sees of the
+    /// pane, so the identity rule does not guard it.
+    fn metadata_report(pane: &str) -> Method {
+        use crate::api::schema::PaneReportMetadataParams;
+        Method::PaneReportMetadata(PaneReportMetadataParams {
+            pane_id: pane.into(),
+            source: "user:metadata.test-1".into(),
+            agent: None,
+            applies_to_source: None,
+            title: Some("activity".into()),
+            display_agent: None,
+            state_labels: std::collections::HashMap::new(),
+            tokens: std::collections::HashMap::new(),
+            clear_title: false,
+            clear_display_agent: false,
+            clear_state_labels: false,
+            seq: None,
+            ttl_ms: None,
+        })
     }
 
     fn from_pane(app: &App, index: usize) -> Caller {
@@ -2747,6 +2752,24 @@ mod tests {
             &ids[0],
             &Caller::Classified(CallerClass::Outside { via_ssh: true }),
         );
+    }
+
+    #[test]
+    fn a_metadata_report_on_a_protected_pane_stays_open_from_another_pane() {
+        for setup in 0..2 {
+            let (mut app, ids) = named_agents();
+            if setup == 0 {
+                let t0 = terminal_of(&app, pane_ids(&app)[0]);
+                protect(&mut app, &t0, vec![Principal::Outside]);
+            } else {
+                let _ = host_token(&mut app);
+            }
+            assert!(
+                app.check_access(&metadata_report(&ids[0]), &from_pane(&app, 1))
+                    .is_ok(),
+                "setup {setup}"
+            );
+        }
     }
 
     #[test]
@@ -2828,7 +2851,7 @@ mod tests {
     }
 
     #[test]
-    fn while_a_host_prompt_caller_exists_every_named_pane_is_protected() {
+    fn while_a_host_prompt_caller_exists_every_pane_is_protected() {
         let (mut app, ids) = named_agents();
         let _ = host_token(&mut app);
         assert!(!app.any_access_protected());
@@ -2953,6 +2976,16 @@ mod tests {
         assert!(app
             .check_access(&rename_to(&ids[0], "plain"), &from_pane(&app, 1))
             .is_ok());
+    }
+
+    #[test]
+    fn a_clearing_rename_on_an_unprotected_pane_stays_open() {
+        let (app, ids) = named_agents();
+        let clear = Method::AgentRename(crate::api::schema::AgentRenameParams {
+            target: ids[0].clone(),
+            name: None,
+        });
+        assert!(app.check_access(&clear, &from_pane(&app, 1)).is_ok());
     }
 
     #[test]
