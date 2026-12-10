@@ -136,6 +136,9 @@ pub struct PaneSnapshot {
     /// The agent session the mark was set for. Missing reads as unknown, which clears the mark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) input_mode_mark_session: Option<String>,
+    /// The pane's own wake setting; missing means the config decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) wake: Option<crate::access::policy::WakeSetting>,
 }
 
 /// An unreadable `input_mode` must not cost the session, and must not loosen the pane: it
@@ -475,6 +478,7 @@ fn capture_tab(
                 input_mode_set_explicitly,
                 input_mode_mark_owner,
                 input_mode_mark_session,
+                wake: None,
             },
         );
     }
@@ -801,6 +805,7 @@ mod tests {
                 input_mode_set_explicitly: false,
                 input_mode_mark_owner: None,
                 input_mode_mark_session: None,
+                wake: None,
             },
         );
         panes.insert(
@@ -819,6 +824,7 @@ mod tests {
                 input_mode_set_explicitly: false,
                 input_mode_mark_owner: None,
                 input_mode_mark_session: None,
+                wake: None,
             },
         );
 
@@ -1512,6 +1518,7 @@ mod tests {
                 input_mode_set_explicitly: false,
                 input_mode_mark_owner: None,
                 input_mode_mark_session: None,
+                wake: None,
             },
         );
         panes.insert(
@@ -1532,6 +1539,7 @@ mod tests {
                 input_mode_set_explicitly: false,
                 input_mode_mark_owner: None,
                 input_mode_mark_session: None,
+                wake: None,
             },
         );
 

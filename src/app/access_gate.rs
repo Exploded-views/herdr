@@ -1022,6 +1022,46 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_host_prompt_token_inside_a_pane_still_classifies_as_that_pane() {
+        let mut app = app_with_panes(3);
+        let panes = pane_ids(&app);
+        let mut shell = spawn_sleeper();
+        let target = terminal_of(&app, panes[1]);
+        for (index, pane) in panes.iter().enumerate() {
+            let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+            // Only the middle pane has the real shell; the others a pid nobody has.
+            runtime.test_set_child_pid(if index == 1 {
+                shell.id()
+            } else {
+                3_999_000 + index as u32
+            });
+            let terminal = terminal_of(&app, *pane);
+            app.terminal_runtimes.insert(terminal, runtime);
+        }
+        let token = token_of(&call(
+            &mut app,
+            Method::AccessCallerAdd(crate::api::schema::AccessCallerAddParams {
+                name: "waker".into(),
+                target_pane: String::new(),
+                host_prompt: true,
+            }),
+        ));
+        // The shell itself stands in for a process running in that pane.
+        let lineage = crate::platform::process_lineage(shell.id());
+        assert!(!lineage.chain.is_empty());
+        let caller = Caller::Peer {
+            lineage,
+            token: Some(token),
+            remote: false,
+            conn: 0,
+        };
+        assert_eq!(app.classify_caller(&caller), CallerClass::Pane(target));
+        let _ = shell.kill();
+        let _ = shell.wait();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_pane_shell_that_cannot_be_read_makes_the_caller_unknown() {
         let mut app = app_with_panes(1);
         let pane = pane_ids(&app)[0];
@@ -1610,6 +1650,7 @@ mod tests {
             Method::AccessCallerAdd(AccessCallerAddParams {
                 name: "ops".into(),
                 target_pane: pane.into(),
+                host_prompt: false,
             }),
             Method::AccessCallerList(EmptyParams::default()),
             Method::AccessCallerRotate(AccessCallerNameParams { name: "ops".into() }),
@@ -1740,6 +1781,7 @@ mod tests {
             Method::AccessCallerAdd(crate::api::schema::AccessCallerAddParams {
                 name: "other".into(),
                 target_pane: "no-such-pane".into(),
+                host_prompt: false,
             }),
         );
         assert_eq!(missing["error"]["code"], "pane_not_found");
@@ -1766,6 +1808,7 @@ mod tests {
             Method::AccessCallerAdd(crate::api::schema::AccessCallerAddParams {
                 name: "ops".into(),
                 target_pane: first_id,
+                host_prompt: false,
             }),
         ));
         let name = || AccessCallerNameParams { name: "ops".into() };
@@ -1818,6 +1861,7 @@ mod tests {
             Method::AccessCallerAdd(crate::api::schema::AccessCallerAddParams {
                 name: name.into(),
                 target_pane: pane_id.clone(),
+                host_prompt: false,
             })
         };
         app.state.access_callers_path = Some(path.clone());
@@ -1863,6 +1907,127 @@ mod tests {
             remote: false,
             conn: 0,
         }
+    }
+
+    fn host_token(app: &mut App) -> String {
+        token_of(&call(
+            app,
+            Method::AccessCallerAdd(crate::api::schema::AccessCallerAddParams {
+                name: "waker".into(),
+                target_pane: String::new(),
+                host_prompt: true,
+            }),
+        ))
+    }
+
+    fn peer_with(token: &str, remote: bool, complete: bool, via_ssh: bool) -> Caller {
+        Caller::Peer {
+            lineage: PeerLineage {
+                chain: vec![crate::platform::ProcessIdentity {
+                    pid: 999_999,
+                    start_token: 1,
+                }],
+                complete,
+                via_ssh,
+            },
+            token: Some(token.to_string()),
+            remote,
+            conn: 0,
+        }
+    }
+
+    #[test]
+    fn a_host_prompt_token_classifies_as_host_prompt_only_when_local() {
+        let (mut app, _) = named_agents();
+        let token = host_token(&mut app);
+        assert_eq!(
+            app.classify_caller(&token_peer(&token)),
+            CallerClass::HostPrompt {
+                name: "waker".into(),
+                via_ssh: false
+            }
+        );
+        assert_eq!(
+            app.classify_caller(&peer_with(&token, false, true, true)),
+            CallerClass::HostPrompt {
+                name: "waker".into(),
+                via_ssh: true
+            }
+        );
+        assert_eq!(
+            app.classify_caller(&peer_with(&token, true, true, false)),
+            CallerClass::Remote
+        );
+        assert!(matches!(
+            app.classify_caller(&peer_with(&token, false, false, false)),
+            CallerClass::Unknown { .. }
+        ));
+    }
+
+    #[test]
+    fn a_host_prompt_token_prompts_a_human_only_pane_end_to_end() {
+        let (mut app, _) = named_agents();
+        let token = host_token(&mut app);
+        let t0 = terminal_of(&app, pane_ids(&app)[0]);
+        app.state.terminals.get_mut(&t0).unwrap().input_mode = InputMode::HumanOnly;
+        assert!(app
+            .check_access(&prompt_to("agent-0"), &token_peer(&token))
+            .is_ok());
+        assert!(app
+            .check_access(&prompt_to("agent-0"), &peer_with(&token, true, true, false))
+            .is_err());
+        assert!(app
+            .check_access(&prompt_to("agent-0"), &peer_with(&token, false, true, true))
+            .is_err());
+    }
+
+    #[test]
+    fn a_host_prompt_token_cannot_add_or_change_callers() {
+        let (mut app, ids) = named_agents();
+        let token = host_token(&mut app);
+        for method in caller_methods(&ids[0]) {
+            let name = method.operation().name;
+            assert!(
+                app.check_access(&method, &token_peer(&token)).is_err(),
+                "{name} was admitted"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rotated_host_prompt_token_stops_working() {
+        let (mut app, _) = named_agents();
+        let old = host_token(&mut app);
+        let t0 = terminal_of(&app, pane_ids(&app)[0]);
+        app.state.terminals.get_mut(&t0).unwrap().input_mode = InputMode::HumanOnly;
+        let rotated = token_of(&call(
+            &mut app,
+            Method::AccessCallerRotate(crate::api::schema::AccessCallerNameParams {
+                name: "waker".into(),
+            }),
+        ));
+        assert_ne!(old, rotated);
+        assert!(app
+            .check_access(&prompt_to("agent-0"), &token_peer(&old))
+            .is_err());
+        assert!(app
+            .check_access(&prompt_to("agent-0"), &token_peer(&rotated))
+            .is_ok());
+    }
+
+    #[test]
+    fn caller_list_shows_a_host_prompt_caller_without_a_pane() {
+        let (mut app, _) = named_agents();
+        let _ = host_token(&mut app);
+        let listed = call(
+            &mut app,
+            Method::AccessCallerList(crate::api::schema::EmptyParams::default()),
+        );
+        let callers = listed["result"]["callers"].as_array().unwrap();
+        assert_eq!(callers.len(), 1, "{listed}");
+        assert_eq!(callers[0]["name"], "waker");
+        assert_eq!(callers[0]["binding"], "host-prompt");
+        assert!(callers[0]["pane_id"].is_null(), "{listed}");
     }
 
     #[test]
@@ -1927,6 +2092,7 @@ mod tests {
             Method::AccessCallerAdd(crate::api::schema::AccessCallerAddParams {
                 name: "ops".into(),
                 target_pane: pane_id,
+                host_prompt: false,
             }),
         ));
         let parsed: crate::api::schema::SuccessResponse =
@@ -1949,6 +2115,7 @@ mod tests {
             pane_id: pane.into(),
             accept_from: Some(accept_from.iter().map(|s| s.to_string()).collect()),
             input_mode: None,
+            wake: None,
         })
     }
 
@@ -2307,6 +2474,7 @@ mod tests {
             Method::AccessCallerAdd(crate::api::schema::AccessCallerAddParams {
                 name: "ops".into(),
                 target_pane: bridge_id.clone(),
+                host_prompt: false,
             }),
         ));
         (app, bridge_id, other_id, token)
@@ -2323,6 +2491,249 @@ mod tests {
             text: "x".into(),
             wait: None,
         })
+    }
+
+    fn host_prompt(via_ssh: bool) -> Caller {
+        Caller::Classified(CallerClass::HostPrompt {
+            name: "waker".into(),
+            via_ssh,
+        })
+    }
+
+    /// Two named agent panes, `agent-0` and `agent-1`, with their public pane ids.
+    fn named_agents() -> (App, Vec<String>) {
+        let mut app = app_with_panes(2);
+        let panes = pane_ids(&app);
+        let mut ids = Vec::new();
+        for (index, pane) in panes.iter().enumerate() {
+            let terminal = terminal_of(&app, *pane);
+            app.state
+                .terminals
+                .get_mut(&terminal)
+                .unwrap()
+                .set_agent_name(format!("agent-{index}"));
+            ids.push(app.public_pane_id(0, *pane).unwrap());
+        }
+        (app, ids)
+    }
+
+    #[test]
+    fn host_prompt_reaches_a_named_pane_on_an_unprotected_host() {
+        let (app, _) = named_agents();
+        assert!(app
+            .check_access(&prompt_to("agent-0"), &host_prompt(false))
+            .is_ok());
+    }
+
+    #[test]
+    fn host_prompt_passes_an_allow_list_that_omits_it() {
+        let (mut app, _) = named_agents();
+        let panes = pane_ids(&app);
+        let t0 = terminal_of(&app, panes[0]);
+        let t1 = terminal_of(&app, panes[1]);
+        protect(&mut app, &t0, vec![Principal::None]);
+        protect(&mut app, &t1, vec![Principal::Caller("ops".into())]);
+        for name in ["agent-0", "agent-1"] {
+            assert!(
+                app.check_access(&prompt_to(name), &host_prompt(false))
+                    .is_ok(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn host_prompt_passes_human_only_but_other_senders_still_do_not() {
+        let (mut app, _) = named_agents();
+        let t0 = terminal_of(&app, pane_ids(&app)[0]);
+        app.state.terminals.get_mut(&t0).unwrap().input_mode = InputMode::HumanOnly;
+        assert!(app
+            .check_access(&prompt_to("agent-0"), &host_prompt(false))
+            .is_ok());
+        assert!(matches!(
+            app.check_access(&prompt_to("agent-0"), &outside()),
+            Err(AccessDenied::HumanOnly { .. })
+        ));
+    }
+
+    #[test]
+    fn host_prompt_sends_nothing_but_a_prompt() {
+        let (app, ids) = named_agents();
+        for name in [
+            "agent.send_keys",
+            "pane.send_text",
+            "pane.send_keys",
+            "pane.send_input",
+            "agent.start",
+        ] {
+            let method = input_method_for(name, &ids[0], "agent-0");
+            assert!(
+                app.check_access(&method, &host_prompt(false)).is_err(),
+                "{name} was admitted"
+            );
+        }
+    }
+
+    #[test]
+    fn host_prompt_is_never_admin() {
+        let (app, ids) = named_agents();
+        let mut methods = caller_methods(&ids[0]);
+        methods.push(pane_set(&ids[0], &["outside"]));
+        for method in methods {
+            let name = method.operation().name;
+            assert!(
+                app.check_access(&method, &host_prompt(false)).is_err(),
+                "{name} was admitted"
+            );
+        }
+    }
+
+    #[test]
+    fn host_prompt_refuses_a_blocked_agent() {
+        let (mut app, _) = named_agents();
+        let t0 = terminal_of(&app, pane_ids(&app)[0]);
+        app.state.terminals.get_mut(&t0).unwrap().state = crate::detect::AgentState::Blocked;
+        assert!(app
+            .check_access(&prompt_to("agent-0"), &host_prompt(false))
+            .is_err());
+        assert!(app
+            .check_access(&prompt_to("agent-1"), &host_prompt(false))
+            .is_ok());
+    }
+
+    #[test]
+    fn host_prompt_refuses_over_ssh() {
+        let (app, _) = named_agents();
+        assert!(app
+            .check_access(&prompt_to("agent-0"), &host_prompt(true))
+            .is_err());
+    }
+
+    #[test]
+    fn host_prompt_refuses_the_bridge() {
+        let (mut app, _) = named_agents();
+        app.state.remote_settings.input = RemoteInput::BridgeOnly;
+        app.state.remote_settings.bridge_agent = Some("agent-0".into());
+        assert!(app
+            .check_access(&prompt_to("agent-0"), &host_prompt(false))
+            .is_err());
+        assert!(app
+            .check_access(&prompt_to("agent-1"), &host_prompt(false))
+            .is_ok());
+    }
+
+    #[test]
+    fn the_bridge_is_the_bridge_only_under_bridge_only() {
+        let (mut app, _) = named_agents();
+        app.state.remote_settings.bridge_agent = Some("agent-0".into());
+        assert!(app
+            .check_access(&prompt_to("agent-0"), &host_prompt(false))
+            .is_ok());
+    }
+
+    #[test]
+    fn a_wake_only_pane_set_marks_the_session_dirty() {
+        let (mut app, ids) = named_agents();
+        app.state.session_dirty = false;
+        let set = call(&mut app, pane_set_wake(&ids[0], "deny"));
+        assert_eq!(set["result"]["wake"], "deny", "{set}");
+        assert!(app.state.session_dirty);
+    }
+
+    #[test]
+    fn retarget_of_a_host_prompt_caller_is_invalid_params() {
+        let (mut app, ids) = named_agents();
+        let _ = host_token(&mut app);
+        let t0 = terminal_of(&app, pane_ids(&app)[0]);
+        protect(&mut app, &t0, vec![Principal::Caller("waker".into())]);
+        let got = call(
+            &mut app,
+            Method::AccessCallerRetarget(crate::api::schema::AccessCallerRetargetParams {
+                name: "waker".into(),
+                target_pane: ids[0].clone(),
+            }),
+        );
+        assert_eq!(got["error"]["code"], "invalid_params", "{got}");
+    }
+
+    fn pane_set_wake(pane: &str, wake: &str) -> Method {
+        Method::AccessPaneSet(crate::api::schema::AccessPaneSetParams {
+            pane_id: pane.into(),
+            accept_from: None,
+            input_mode: None,
+            wake: Some(wake.into()),
+        })
+    }
+
+    #[test]
+    fn wake_for_takes_the_pane_then_the_name_then_the_default() {
+        use crate::access::policy::WakeSetting;
+        let (mut app, _) = named_agents();
+        let t0 = terminal_of(&app, pane_ids(&app)[0]);
+        let t1 = terminal_of(&app, pane_ids(&app)[1]);
+        assert_eq!(app.wake_for(&t0), WakeSetting::Allow);
+        app.state.access_wake.default = WakeSetting::Deny;
+        assert_eq!(app.wake_for(&t0), WakeSetting::Deny);
+        app.state
+            .access_wake
+            .by_name
+            .insert("agent-0".into(), WakeSetting::Allow);
+        assert_eq!(app.wake_for(&t0), WakeSetting::Allow);
+        assert_eq!(app.wake_for(&t1), WakeSetting::Deny);
+        app.state.terminals.get_mut(&t1).unwrap().wake = Some(WakeSetting::Allow);
+        assert_eq!(app.wake_for(&t1), WakeSetting::Allow);
+        app.state.terminals.get_mut(&t0).unwrap().wake = Some(WakeSetting::Deny);
+        assert_eq!(app.wake_for(&t0), WakeSetting::Deny);
+    }
+
+    #[test]
+    fn host_prompt_refuses_a_pane_that_opted_out_by_config_or_pane() {
+        use crate::access::policy::WakeSetting;
+        let (mut app, _) = named_agents();
+        app.state
+            .access_wake
+            .by_name
+            .insert("agent-0".into(), WakeSetting::Deny);
+        assert!(app
+            .check_access(&prompt_to("agent-0"), &host_prompt(false))
+            .is_err());
+        assert!(app
+            .check_access(&prompt_to("agent-1"), &host_prompt(false))
+            .is_ok());
+        let t1 = terminal_of(&app, pane_ids(&app)[1]);
+        app.state.terminals.get_mut(&t1).unwrap().wake = Some(WakeSetting::Deny);
+        assert!(app
+            .check_access(&prompt_to("agent-1"), &host_prompt(false))
+            .is_err());
+    }
+
+    #[test]
+    fn pane_set_wake_is_shown_by_pane_get() {
+        let (mut app, ids) = named_agents();
+        let set = call(&mut app, pane_set_wake(&ids[0], "deny"));
+        assert_eq!(set["result"]["wake"], "deny", "{set}");
+        assert_eq!(set["result"]["wake_explicit"], true, "{set}");
+        let got = call(&mut app, pane_get(&ids[0]));
+        assert_eq!(got["result"]["wake"], "deny", "{got}");
+        let other = call(&mut app, pane_get(&ids[1]));
+        assert_eq!(other["result"]["wake"], "allow", "{other}");
+        assert!(other["result"]["wake_explicit"].is_null(), "{other}");
+        let bad = call(&mut app, pane_set_wake(&ids[0], "maybe"));
+        assert_eq!(bad["error"]["code"], "invalid_wake", "{bad}");
+    }
+
+    #[test]
+    fn pane_set_wake_is_outside_only() {
+        let (app, ids) = named_agents();
+        let t0 = terminal_of(&app, pane_ids(&app)[0]);
+        let method = pane_set_wake(&ids[0], "allow");
+        for caller in [
+            host_prompt(false),
+            Caller::Classified(CallerClass::Pane(t0.clone())),
+        ] {
+            assert!(app.check_access(&method, &caller).is_err(), "{caller:?}");
+        }
+        assert!(app.check_access(&method, &outside()).is_ok());
     }
 
     #[test]

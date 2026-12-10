@@ -653,6 +653,7 @@ impl App {
             host_cell_size: crate::kitty_graphics::HostCellSize::default(),
             session_dirty: false,
             access_defaults: resolved_access.defaults,
+            access_wake: resolved_access.wake,
             access_seen: Default::default(),
             access_seen_unsaved: Default::default(),
             remote_settings: resolved_access.remote,

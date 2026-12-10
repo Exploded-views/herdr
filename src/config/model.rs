@@ -1081,6 +1081,9 @@ pub struct AccessSection {
     pub accept_from: Vec<String>,
     /// "any" (default) or "human-only". May be set without `accept_from`.
     pub input_mode: Option<String>,
+    /// "allow" (default) or "deny": whether the host-prompt caller (the waker) may prompt the
+    /// pane. May be set alone; a section with only `wake` binds no policy.
+    pub wake: Option<String>,
 }
 
 /// `[access]`: scalar node keys plus `[access.<name>]` tables. Resolved once at
@@ -1185,6 +1188,8 @@ impl AccessConfig {
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct ResolvedAccess {
     pub defaults: crate::access::policy::AccessDefaults,
+    /// `[access.default] wake` and `[access.<name>] wake`.
+    pub wake: crate::access::policy::WakeDefaults,
     pub remote: crate::access::policy::RemoteSettings,
     pub remote_owner_tui: crate::access::policy::RemoteOwnerTui,
     /// `[access] input_log`, default true.

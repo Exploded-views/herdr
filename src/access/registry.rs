@@ -235,6 +235,23 @@ impl CallerRegistry {
         Ok(token)
     }
 
+    /// Register `name` as a host-prompt caller and return its token. The name shares one
+    /// namespace with the pane callers. RED: not implemented yet.
+    pub(crate) fn add_host_prompt(&mut self, name: &str) -> io::Result<String> {
+        let _ = name;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "host-prompt callers are not implemented yet",
+        ))
+    }
+
+    /// The host-prompt caller a token belongs to, compared in constant time over every
+    /// host-prompt entry. RED: not implemented yet.
+    pub(crate) fn lookup_host_prompt(&self, token: &str) -> Option<String> {
+        let _ = token;
+        None
+    }
+
     /// Replace `name`'s token; the old one stops working.
     pub(crate) fn rotate(&mut self, name: &str) -> io::Result<String> {
         let index = self.position(name).ok_or_else(|| {
@@ -338,6 +355,110 @@ mod tests {
 
     fn temp_dir() -> TestDir {
         TestDir::new("registry")
+    }
+
+    #[test]
+    fn a_host_prompt_token_looks_up_to_its_name_and_nothing_else() {
+        let mut registry = CallerRegistry::default();
+        let pane = registry.add("ops", bid(1)).unwrap();
+        let host = registry.add_host_prompt("waker").unwrap();
+        assert_eq!(
+            registry.lookup_host_prompt(&host),
+            Some("waker".to_string())
+        );
+        assert_eq!(registry.lookup(&host), None);
+        assert_eq!(registry.lookup_host_prompt(&pane), None);
+        assert_eq!(registry.lookup_host_prompt(&"0".repeat(64)), None);
+        assert_eq!(registry.lookup_host_prompt(""), None);
+        assert!(!registry.is_empty());
+    }
+
+    #[test]
+    fn host_prompt_and_pane_callers_share_one_namespace() {
+        let mut registry = CallerRegistry::default();
+        registry.add("ops", bid(1)).unwrap();
+        let e = registry.add_host_prompt("ops").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        registry.add_host_prompt("waker").unwrap();
+        let e = registry.add("waker", bid(2)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        let e = registry.add_host_prompt("waker").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    #[test]
+    fn a_host_prompt_name_is_validated() {
+        let mut registry = CallerRegistry::default();
+        let e = registry.add_host_prompt("Bad Name").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn rotate_and_remove_reach_a_host_prompt_caller() {
+        let mut registry = CallerRegistry::default();
+        let old = registry.add_host_prompt("waker").unwrap();
+        let new = registry.rotate("waker").unwrap();
+        assert_ne!(old, new);
+        assert_eq!(registry.lookup_host_prompt(&old), None);
+        assert_eq!(registry.lookup_host_prompt(&new), Some("waker".to_string()));
+        assert!(registry.remove("waker"));
+        assert_eq!(registry.lookup_host_prompt(&new), None);
+        assert!(registry.is_empty());
+    }
+
+    #[test]
+    fn a_host_prompt_caller_cannot_be_retargeted() {
+        let mut registry = CallerRegistry::default();
+        let token = registry.add_host_prompt("waker").unwrap();
+        assert!(registry.retarget("waker", bid(1)).is_err());
+        assert_eq!(registry.lookup(&token), None);
+        assert_eq!(
+            registry.lookup_host_prompt(&token),
+            Some("waker".to_string())
+        );
+    }
+
+    #[test]
+    fn host_prompt_callers_survive_save_and_load() {
+        let dir = temp_dir();
+        let path = dir.path().join("access-callers.json");
+        let mut registry = CallerRegistry::default();
+        let pane = registry.add("ops", bid(1)).unwrap();
+        let host = registry.add_host_prompt("waker").unwrap();
+        registry.save(&path).unwrap();
+        let loaded = CallerRegistry::load(&path).unwrap();
+        assert_eq!(loaded, registry);
+        assert_eq!(loaded.lookup(&pane), Some(("ops".to_string(), bid(1))));
+        assert_eq!(loaded.lookup_host_prompt(&host), Some("waker".to_string()));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains(&host), "the registry file holds a token");
+    }
+
+    #[test]
+    fn a_registry_file_from_before_host_prompt_callers_still_loads() {
+        let dir = temp_dir();
+        let path = dir.path().join("access-callers.json");
+        let mut registry = CallerRegistry::default();
+        let token = registry.add("ops", bid(1)).unwrap();
+        registry.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("host_prompt"), "{text}");
+        let loaded = CallerRegistry::load(&path).unwrap();
+        assert_eq!(loaded.lookup(&token), Some(("ops".to_string(), bid(1))));
+    }
+
+    #[test]
+    fn a_registry_file_with_one_name_in_both_lists_is_refused() {
+        let dir = temp_dir();
+        let path = dir.path().join("access-callers.json");
+        let hash = "0".repeat(64);
+        let text = format!(
+            "{{\"callers\":[{{\"name\":\"ops\",\"binding\":\"{}\",\"token_sha256\":\"{hash}\"}}],\"host_prompt\":[{{\"name\":\"ops\",\"token_sha256\":\"{hash}\"}}]}}",
+            bid(1)
+        );
+        TestDir::write_private(&path, &text);
+        let e = CallerRegistry::load(&path).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

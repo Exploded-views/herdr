@@ -251,3 +251,16 @@ impl AppState {
             && resolved.remote_owner_tui == self.remote_owner_tui
     }
 }
+
+impl super::App {
+    /// The wake setting that decides for this pane: the pane's own, else
+    /// `[access.<agent name>] wake`, else `[access.default] wake`.
+    /// RED: not implemented yet; it always says allow.
+    pub(crate) fn wake_for(
+        &self,
+        terminal: &crate::terminal::TerminalId,
+    ) -> crate::access::policy::WakeSetting {
+        let _ = terminal;
+        crate::access::policy::WakeSetting::Allow
+    }
+}

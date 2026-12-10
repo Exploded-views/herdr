@@ -1588,6 +1588,7 @@ mod tests {
                             input_mode_set_explicitly: false,
                             input_mode_mark_owner: None,
                             input_mode_mark_session: None,
+                            wake: None,
                         },
                     )]),
                     zoomed: false,
@@ -1677,6 +1678,7 @@ mod tests {
                                 input_mode_set_explicitly: false,
                                 input_mode_mark_owner: None,
                                 input_mode_mark_session: None,
+                                wake: None,
                             },
                         ),
                         (
@@ -1695,6 +1697,7 @@ mod tests {
                                 input_mode_set_explicitly: false,
                                 input_mode_mark_owner: None,
                                 input_mode_mark_session: None,
+                                wake: None,
                             },
                         ),
                     ]),
@@ -1756,6 +1759,7 @@ mod tests {
                     input_mode_set_explicitly: false,
                     input_mode_mark_owner: None,
                     input_mode_mark_session: None,
+                    wake: None,
                 },
             )
         };
@@ -1778,6 +1782,7 @@ mod tests {
             input_mode_set_explicitly: false,
             input_mode_mark_owner: None,
             input_mode_mark_session: None,
+            wake: None,
         };
         let snapshot = SessionSnapshot {
             version: super::super::snapshot::SNAPSHOT_VERSION,
@@ -1937,6 +1942,7 @@ mod tests {
                             input_mode_set_explicitly: false,
                             input_mode_mark_owner: None,
                             input_mode_mark_session: None,
+                            wake: None,
                         },
                     )]),
                     zoomed: false,
@@ -2050,6 +2056,7 @@ mod tests {
                             input_mode_set_explicitly: true,
                             input_mode_mark_owner: Some("codex|".into()),
                             input_mode_mark_session: Some("proc:4242:7|".into()),
+                            wake: None,
                         },
                     )]),
                     zoomed: false,
@@ -2113,6 +2120,84 @@ mod tests {
             state.terminals[&terminal_id].input_mode,
             InputMode::HumanOnly
         );
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_resume_plan_pane_keeps_its_saved_wake_setting() {
+        use crate::access::policy::WakeSetting;
+        let cwd = std::env::current_dir().unwrap();
+        let snapshot = SessionSnapshot {
+            version: super::super::snapshot::SNAPSHOT_VERSION,
+            workspaces: vec![WorkspaceSnapshot {
+                id: Some("workspace".into()),
+                custom_name: None,
+                identity_cwd: cwd.clone(),
+                worktree_space: None,
+                public_pane_numbers: HashMap::new(),
+                next_public_pane_number: 0,
+                public_tab_numbers: Vec::new(),
+                next_public_tab_number: 0,
+                tabs: vec![TabSnapshot {
+                    custom_name: None,
+                    layout: LayoutSnapshot::Pane(0),
+                    panes: HashMap::from([(
+                        0,
+                        super::super::snapshot::PaneSnapshot {
+                            cwd,
+                            label: None,
+                            agent_name: None,
+                            managed_agent_kind: None,
+                            agent_session: Some(super::super::snapshot::PaneAgentSessionSnapshot {
+                                source: "herdr:codex".into(),
+                                agent: "codex".into(),
+                                kind: crate::agent_resume::AgentSessionRefKind::Id,
+                                value: "codex-session".into(),
+                            }),
+                            agent_resume: None,
+                            launch_argv: None,
+                            access: None,
+                            access_opened_explicitly: false,
+                            input_mode: Default::default(),
+                            input_mode_set_explicitly: false,
+                            input_mode_mark_owner: None,
+                            input_mode_mark_session: None,
+                            wake: Some(WakeSetting::Deny),
+                        },
+                    )]),
+                    zoomed: false,
+                    focused: Some(0),
+                    root_pane: Some(0),
+                }],
+                active_tab: 0,
+            }],
+            active: Some(0),
+            selected: 0,
+            sidebar_width: None,
+            sidebar_section_split: None,
+            collapsed_space_keys: Default::default(),
+            access_seen: false,
+        };
+        let (events, _event_rx) = mpsc::channel(4);
+
+        // The resume-plan path: the pane waits for its agent to be launched again.
+        let (workspaces, terminals, _runtimes) = restore(
+            &snapshot,
+            None,
+            24,
+            80,
+            0,
+            test_restore_shell(),
+            crate::config::ShellModeConfig::NonLogin,
+            true,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        );
+        let pane = workspaces[0].tabs[0].root_pane;
+        let terminal_id = workspaces[0].tabs[0].terminal_id(pane).unwrap().clone();
+        assert!(terminals[&terminal_id].pending_agent_resume_plan.is_some());
+        assert_eq!(terminals[&terminal_id].wake, Some(WakeSetting::Deny));
     }
 
     #[tokio::test]
@@ -2467,6 +2552,7 @@ mod tests {
                 input_mode_set_explicitly: false,
                 input_mode_mark_owner: None,
                 input_mode_mark_session: None,
+                wake: None,
             },
         );
         let mut history = SessionHistorySnapshot {

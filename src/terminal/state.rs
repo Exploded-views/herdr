@@ -172,6 +172,9 @@ pub struct TerminalState {
     /// The agent session the mark was set for (see `agent_session_key`). `None` is unknown,
     /// and an unknown session never matches: the mark clears.
     pub(crate) input_mode_mark_session: Option<String>,
+    /// This pane's own wake setting (`access.pane.set --wake`), which wins over the config.
+    /// `None` means the config decides. Sticky like `input_mode`.
+    pub(crate) wake: Option<crate::access::policy::WakeSetting>,
     /// The process of the detected agent (pid and start token), as read when detection saw it.
     /// Not persisted: a restart gives the agent a new process.
     pub(crate) agent_process: Option<crate::platform::ProcessIdentity>,
@@ -225,6 +228,7 @@ impl TerminalState {
             input_mode_set_explicitly: false,
             input_mode_mark_owner: None,
             input_mode_mark_session: None,
+            wake: None,
             agent_process: None,
             revision: 0,
             launch_argv: None,

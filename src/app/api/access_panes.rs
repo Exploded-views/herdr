@@ -68,6 +68,8 @@ impl App {
                 accept_from,
                 input_mode,
                 input_mode_explicit,
+                wake: "allow".to_string(),
+                wake_explicit: false,
             },
         )
     }

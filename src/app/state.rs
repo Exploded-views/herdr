@@ -997,6 +997,8 @@ pub struct AppState {
     pub session_dirty: bool,
     /// `[access]` sections, read once at startup; reload leaves them alone.
     pub(crate) access_defaults: crate::access::policy::AccessDefaults,
+    /// `[access] wake` settings, read once at startup; reload leaves them alone.
+    pub(crate) access_wake: crate::access::policy::WakeDefaults,
     /// One-way: set once access protection has been applied, seen or configured. While set,
     /// `server.live_handoff` stays outside-only even when nothing is protected any more.
     /// Saved with the session; nothing clears it at runtime.
@@ -1286,6 +1288,7 @@ impl AppState {
             host_cell_size: crate::kitty_graphics::HostCellSize::default(),
             session_dirty: false,
             access_defaults: Default::default(),
+            access_wake: Default::default(),
             access_seen: Default::default(),
             access_seen_unsaved: Default::default(),
             remote_settings: Default::default(),

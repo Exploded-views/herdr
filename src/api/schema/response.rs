@@ -77,6 +77,13 @@ pub enum ResponseResult {
         /// True when an admin set the mode on purpose, so the default mode leaves it alone.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         input_mode_explicit: bool,
+        /// `allow` or `deny`: whether the host-prompt caller (the waker) may prompt the pane,
+        /// as decided now (the pane's own setting, else the config).
+        #[serde(default = "default_wake")]
+        wake: String,
+        /// True when the pane's own setting decides, not the config.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wake_explicit: bool,
     },
     /// The input-origin log, newest first. `dropped` counts entries that never reached the file.
     AccessInputLog {
@@ -335,4 +342,8 @@ pub struct AgentManifestInfo {
 
 fn default_input_mode() -> String {
     "any".to_string()
+}
+
+fn default_wake() -> String {
+    "allow".to_string()
 }
