@@ -173,3 +173,5 @@ herdr agent attach reviewer --takeover
 ```
 
 エージェントではないターミナルで同じダイレクトアタッチ挙動が欲しいときは `herdr terminal attach <terminal_id>` を使ってください。
+
+フォーク専用:ペインは、送信者が許可リストにない限り入力を拒否できます。attach は許可リストの対象外です。ペイン内からの `herdr agent attach` や SSH 経由で接続したクライアントは、入力モードが `any` の保護されたペインにも入力でき、`remote_owner_tui = "deny"` でも止められません。`human-only` のペインは、attach の入力をすべてのペインの外側にあるクライアントからだけ受け付けます。[アクセス制御](/ja/docs/socket-api/#アクセス制御)を参照してください。

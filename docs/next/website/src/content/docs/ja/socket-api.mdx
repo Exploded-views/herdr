@@ -472,6 +472,120 @@ v1 には Herdr が管理するプラグインストレージ API はありま�
 
 `plugin.pane.open` は、インストール済みで有効かつプラットフォーム互換のプラグインを要求し、要求されたマニフェストの `[[panes]]` エントリーポイントを argv ベースのターミナルペインとして起動します。マニフェストのペイン `placement` のデフォルトは `overlay` です。リクエストの `placement` は `overlay`、`popup`、`split`、`tab`、`zoomed` でマニフェストを上書きできます。overlay と popup はアクティブなタイルペインを起動コンテキストとして使います。ポップアップターミナルはセッションモーダルで、タブレイアウトを変更しません。任意の `width` と `height` は、外側のサイズをターミナルセル数または `"80%"` のような割合で指定します。省略した寸法はデフォルトでターミナルの半分になり、小さすぎる値は最小サイズに制限されます。ポップアップはペイン id を持たず、`pane.*` とエージェント API の対象外で、ペインのライフサイクルイベントを発行せず、プラグインのフォーカスコンテキストを背後のタイルペインに維持し、そのプロセスへ `HERDR_PANE_ID` を渡しません。起動は `ok` を返し、`popup.close` はアクティブなポップアップを閉じ、ポップアップがない場合は `popup_not_open` を返します。split と zoomed は既存のペインを対象とし、tab はワークスペースを対象にできます。split、tab、zoomed、overlay は通常の Herdr ペインとして振る舞い、`plugin.pane.focus` と `plugin.pane.close` は引き続きそれらのペインに作用します。
 
+## アクセス制御
+
+フォーク専用です。ペインは、送信者が許可リストにない限り入力を拒否できます。これは協調的なエージェントによる誤送信を防ぐガードレールであり、セキュリティ境界ではありません。すべてのペインがサーバーと同じユーザーで動くためです。依存する前に、下の「制限」を必ずお読みください。CLI 側は [CLI リファレンス](/docs/cli-reference/#access-callers) にあります。
+
+ペインがチェックされるのは、そのペインに、または `[access.default]`・`[access.<name>]` からバインドされたポリシーか入力モードがある場合だけです。ポリシーなしでも働くものが 6 つあります。`remote_input = "bridge-only"` はすべてのペインで他のホストからの入力を拒否します。`access.caller.*`、`access.pane.set`、`access.log` は常に管理者専用です。呼び出し元トークンによる入力と `agent start` は、自分のペイン以外のすべてのペイン(開放されたペインを含む)で拒否されます(それ以外のリクエストは制限されません)。ペイン内からの `agent start --accept-from any` は、ポリシーのないペインでは拒否されます。ただし、そのペインがすでに意図的に開放されている場合を除きます。入力ログは既定でオンです。そして、アクセスが一度でも使われた後のライブハンドオフは、すべてのペインの外側にいる呼び出し元以外からは拒否されます(「制限」の既知の回避方法を参照)。更新チェックもオフです。それ以外は、フォークはアップストリームと同じように動作します。
+
+### クラスと v1 の制限対象
+
+すべての API メソッドにはアクセスクラスがあります。`Input`(ペインへバイトを送る、またはそれを受け取るエージェントを起動する)、`Read`、`Control`、`Meta` です。**v1 が制限するのは `Input` だけ**で、これに管理者専用の 4 つのケース(`access.caller.*`、`access.pane.set`、`access.log`、ペインが現在受け付けるより多くを許可する `agent.start`)が加わります。さらに、ペインのエージェントが誰であるかを変える `Control` リクエスト(保護されたペインに向けた rename とエージェントのレポート)には別の規則があり、「制限」のホストプロンプト呼び出し元の項で説明します。`Read`、`Meta`、ターミナルの attach は制限されません。`Control` と `Meta` の割り当ては暫定で、`Control` の制限を追加するときに一部のメソッドのクラスが変わる可能性があります。
+
+送信者は、ソケットの相手プロセスの系統(lineage)から分類されます。リクエスト自体にある次の 2 つも考慮されます。`herdr --machine` が付けるリモート発信のスタンプ(制限する方向にしか働きません)と、呼び出し元トークン(すべてのペインの外側の系統を持つ相手にだけ有効で、しかもそのトークン自身のペインに対してだけ有効です。ホストプロンプトのトークンは例外で、後述します)です。
+
+| クラス | 対象 |
+|---|---|
+| `pane:<id>` | そのペイン内のプロセス |
+| `outside` | 祖先にペインを持たないプロセス。このホストへの SSH ログインを含み、`remote_input = "bridge-only"` では別ホストとしても扱われます |
+| `caller:<name>` | その名前付き呼び出し元のトークンを提示した外側のプロセス |
+| `caller:<name>`(ホストプロンプト) | ホストプロンプト呼び出し元(waker)のトークンを提示した外側のプロセス。ペインの `accept_from` リストではなく専用の規則で判定され、管理者として扱われることはありません |
+| `remote` | `herdr --machine` 経由のリクエスト。トークンは無視されます |
+| `unknown` | 系統をたどれなかった場合、またはサーバー自身の pid に達する場合。Windows ではすべての呼び出し元が `unknown` です |
+
+ペインの `accept_from` は `any`、または `none`、`outside`、`caller:<name>` のリストです。呼び出し元のトークンは、バインドされた 1 つのペインにだけ使えます。
+
+### 拒否
+
+拒否されたリクエストはエラーコード `access_denied` で失敗します。許可リストによる拒否のメッセージは次のとおりです。
+
+```text
+access_denied: pane <pane> does not accept input from <sender>. This is deliberate policy. Do not retry with another herdr command, attach, tmux, or any other route. Use your own messaging channel (e.g. SendMessage) or report to your operator.
+```
+
+`<sender>` は上の表のクラスです。管理者専用のリクエストには、「input」を「control requests」に置き換えた同じ文面が返ります。`human-only` モードのペインは、API 入力に次のメッセージを返します。
+
+```text
+access_denied: pane <pane> accepts only typed input; input sent through the herdr API is refused. This is deliberate policy. Do not retry with another herdr command, attach, tmux, or any other route. Use your own messaging channel (e.g. SendMessage) or report to your operator.
+```
+
+`remote_input = "bridge-only"` では、別ホストからの入力は次のように拒否されます。
+
+```text
+access_denied: pane <pane> does not accept input from another host. This is deliberate policy. Send it to this node's bridge (<bridge_agent> <acc_id>) through your own bridge. Do not retry with another herdr command, attach, ssh, tmux, or any other route.
+```
+
+ブリッジ部分は、ブリッジにバインドがまだない場合は `(<bridge_agent>)`、`bridge_agent` が未設定の場合は `(this node's bridge)` となります。ホスト名は含まれません。
+
+### ブリッジ、デーモン、ゲート
+
+ノードは、ブリッジという 1 つのペインだけを通して他のホストからの入力を受け付けられます。中立的な名前での構成は次のとおりです。
+
+- **ブリッジ**は、他のホストからの作業を受け取る `bridge` という名前のエージェントペインです。
+- **デーモン**は同じノード上のローカルプロセスで、呼び出し元トークンを持ち、ブリッジに入力を届けます。
+- **ゲート**は、ピアごとの forced-command の SSH 鍵です。ノード上で固定のローカルコマンドだけを実行します。
+
+推奨するノード設定は、ブリッジと `remote_input` だけです。
+
+```toml
+[access]
+remote_input = "bridge-only"
+bridge_agent = "bridge"
+
+[access.bridge]
+accept_from = ["caller:daemon", "caller:peer-a", "caller:peer-b"]
+```
+
+`[access]` はサーバーの起動時に一度だけ読み込まれます。`herdr server reload-config` では反映されないため、編集後はサーバーを再起動してください。
+
+呼び出し元は、ブリッジのペインにポリシーを設定した後、ペインの外側のシェルから一度だけ作成します。
+
+```bash
+herdr access caller add daemon --target-pane <bridge-pane> --token-file ~/.config/node/daemon.tok
+herdr access caller add peer-a --target-pane <bridge-pane> --token-file ~/.config/node/peer-a.tok
+```
+
+ノードの組(peer-a からこのノードへ)ごとに、このノード上に専用の SSH 鍵を用意し、`command=` で、ローカルで次を実行する forced command に制限します。
+
+```bash
+HERDR_CALLER_TOKEN_FILE=/path/to/peer-a.tok herdr agent prompt acc_<bridge-binding> "<text>"
+```
+
+テキストは `SSH_ORIGINAL_COMMAND` からゲートスクリプト経由で渡されます。ゲートスクリプトは herdr の管轄外です。トークンはこのノードで組ごとに作成され、ノードの外には出ません。鍵が身元を表し、トークンはその鍵が届くペインを示すだけです。`herdr access pane get <bridge-pane>` はバインド ID(`acc_` と 32 桁の 16 進数)を表示します。`--caller-token-file` と `--machine` の併用は使用法エラーで、`--machine` が付けるスタンプにより、サーバーはトークンを無視します。
+
+**立ち上げには 2 つの経路があります。**
+
+- *SSH 経由*(制限のない鍵)では、まず `herdr access pane set <bridge-pane> --accept-from <完全なリスト>` を実行し、その後 `herdr agent start bridge ...` を実行します。すでにポリシーを持つペインは、起動時にバインドとポリシーを維持するため、この経路では `[access.bridge]` は適用**されません**。`--accept-from` のリストは完全でなければなりません。
+- *ローカル*では、バインドのないペインへの `herdr agent start bridge ...` が、設定の `[access.bridge]` を適用します。
+
+**再ターゲット。** ブリッジのペインを作り直すと新しいバインドが付きます。`herdr access caller retarget <name> --target-pane <pane>` で呼び出し元を移してください。それまで、古いバインドのままの呼び出し元は拒否され、古いバインドの `acc_` ターゲットは見つかりません。
+
+**ブリッジのペインがポリシーなしで戻ってきた場合。** 復元されたペインは、エージェントが戻るかどうかにかかわらず、保存されたポリシーとバインドを取り戻します。`[session] resume_agents_on_restore = false` では、ブリッジのペインはポリシーとバインドを保持したままの単なるシェルで、デーモンのトークンは有効なままで修復は不要ですが、そのペインでエージェントが動くまで、その `acc_` ターゲットは見つかりません。エージェントが必要なときはそこで `agent start bridge` を実行してください。バインドは維持されます。代替の流れが当てはまるのは、保存されたポリシーのないペイン(作り直したペインや、復元されなかったセッションなど)だけです。その場合 `[access.bridge]` が適用されるのは `agent start bridge` で起動したときだけで、シェルがアイドルである必要があるため、手動で起動したエージェントは先に終了してください。手動で起動して検出されただけのエージェントには、`[access.default]` があればそれが適用され、なければポリシーなしでペインは開放されます。いずれの場合もペインには新しいバインドが付くか、バインドがなく、古いバインドのままのデーモンは拒否されて安全側に失敗します。ペインが正しいポリシーを持った後、各呼び出し元に `herdr access caller retarget` を実行してください。`[access.default]` がすでにペインにバインドされている場合、`agent start bridge` はそのバインドとリストを維持し `[access.bridge]` を適用しません。`access pane set <pane> --accept-from <完全なリスト>`(バインドは維持されます)を実行してから `access caller retarget` を実行してください。
+
+**`[access.default]` と検出されたエージェント。** `[access.default]` は、ターミナルが初めてエージェントとして検出されたときに、固定のポリシーをバインドします。その結果、検出されたすべてのエージェントにバインドが付き、プリンシパルはペインを名指しできないため、ワーカーを起動したオーケストレーターは、そのワーカーのポリシーにオーケストレーターが含まれていないので `agent prompt` できません。必要な場合だけ `[access.default]` を設定してください。推奨設定は `[access.bridge]` だけです。
+
+**バインドターゲット。** `acc_` で始まるターゲットはバインド ID であり、それ以外の意味はありません。受け付けるのは `agent.*` メソッド(`agent prompt`、`agent send-keys`)だけです。`pane.*` メソッドは従来どおりのペインターゲットを取り、ターミナルリゾルバーは `acc_` ターゲットを常に見つからないものとして返します。`acc_` で始まるエージェント名は拒否されます。
+
+### 制限
+
+ガードレールの水準です。依存する前にお読みください。
+
+- **ホスト間の本当の境界は SSH 鍵です。** ノードへの制限のない鍵は、そのノードの所有者です。`config.toml` の編集、tmux の起動、任意の実行ができます。`remote_input = "bridge-only"` が意味を持つのは、このノードへの他のホストからの鍵がすべて forced-command 鍵の場合だけです。制限のない鍵での SSH ログインは `herdr access caller add` を実行し、任意のペインにトークンをバインドして、それで bridge-only の規則を通過できます。ピアには forced-command 鍵だけを渡してください。
+- **ノードへの 4 つの経路。** R1: `herdr --machine <node> <cmd>`。R2: `herdr --remote <node>` とリモート attach(クライアントソケット上の TUI)。R3: ピアごとの forced-command 鍵によるローカルの `herdr agent prompt`。R4: その他の、ローカルで `herdr` を実行する SSH ログイン。bridge-only ノードでは、R1 の入力はブリッジを含むすべてで拒否されます。拒否されるのは `--machine` の入力です。`--machine` が転送するのは `workspace`、`worktree`、`tab`、`pane`、`notification`、`agent`(`agent attach` と `agent explain --file` を除く)、`api snapshot`、`status server`、`plugin` の一部のサブコマンド(`link`、`unlink`、`enable`、`disable`、`list`、`action`、`log`、`logs`、`pane`)、`server stop`、`reload-config`、`agent-manifests`、`reload-agent-manifests` だけです。それ以外(`access`、attach、`server live-handoff`、`plugin install`、`integration`、その他すべてのローカル管理コマンド)は、CLI が接続する前にクライアント側で拒否します。転送されるもののうち、制限されるのは入力を送るリクエスト(`agent prompt`、`agent send-keys`、`agent start`、`pane send-text`、`pane send-keys`、`pane run`)だけで、それ以外は v1 では制限されないため、`pane close`、`pane split`、`server stop`、読み取りは実行できます。ピアの経路のうち、API 経由でブリッジに届くのは R3 だけです。R4 は `outside` かつ別ホストとして分類されます。R2 は次の抜け穴です。
+- **R2 の抜け穴。** `remote_owner_tui = "allow"`(既定)では、このノードへのリモート TUI(`herdr --remote <node>`)を開ける誰もが、別ホストのペイン内のエージェントを含め、ブリッジを含むこのノードの任意のペインに入力できます。bridge-only の規則はリモート TUI を対象にしません。リモート TUI を表示専用にするには `remote_owner_tui = "deny"` を設定してください。これには `remote_input = "bridge-only"` も必要です。`deny` だけでは無視され(診断が出ます)、リモート TUI はこれまでどおり入力できます。両方を設定しても、ペインのターミナルに attach したリモートクライアントは、入力モードが `any` のペインには(許可リストに関係なく)入力できます。止めるにはそのペインを `human-only` にしてください(その場合、SSH 経由の attach クライアントも拒否されます。ブリッジのモードは `any` のままでなければならないため、attach は常にブリッジに入力できます)。TUI のキー入力と画像の貼り付けはペインの許可リストで判定されるため、リストに `outside` を含まないペインは、ローカルでもリモートでも TUI からの入力を拒否します。推奨の `[access.bridge]` リストは呼び出し元だけを挙げるので、その設定では所有者自身のローカル TUI もブリッジに入力できません(attach は入力できます)。
+- **単一の uid。** どのプロセスも呼び出し元のトークンファイルを読み、その呼び出し元として、そのペインに入力を送れます。どのプロセスも herdr の設定を編集してサーバーを再起動でき、保護されたエージェント自身のファイルも編集できます。
+- **エスケープすると、リモートログインがローカルに、ペイン内のプロセスが外側に見えます。** `setsid`、`nohup`、ダブルフォーク、`tmux` や `screen` のサーバー、`launchctl submit`、`systemd-run --user`、`at` はプロセスを init の子にします。herdr の固定リスト(`sshd`、`sshd-session`、`mosh-server`、`etserver`、`tailscaled`、`dropbear`)にない実行ファイルの SSH サーバーは認識されません。偽装したプロセス名が追加できるのは SSH フラグだけで、ペインの一致を消すことはできません。macOS では Tailscale アプリの SSH サーバーが `tailscaled` として動かない場合があり、未検証です。
+- **孤児プロセスは完全に見えます。** 親が終了したプロセスは init に付け替えられ、探索は短くても完全な連鎖を返します。init に達したことは連鎖が途切れていないことを示すだけで、呼び出し元が一度もペイン内にいなかったことは示しません。macOS と Linux で確認しています。
+- **相手の識別が競合しないのは `SO_PEERPIDFD` までは macOS だけです。** macOS は各リンクの一意 ID を確認するため、探索の途中で相手や祖先がすり替わることはありません。Linux は `SO_PEERCRED` と開始時刻の確認を使い、ベストエフォートです。herdr が古いシェルの終了を処理する前に pid が再利用されると、新しいプロセスの子孫が一時的にそのペインとして分類されることがあります。
+- **ポリシーは実行時に緩められます。** `access.pane.set` はペイン、`unknown`、`remote` からは拒否されますが、すべてのペインの外側にいるどのプロセスでも使えるため、設定の編集や再起動なしでポリシーを緩められます。ペインが現在持つより多くのアクセスを求める `agent.start`、またはすでに意図的に開放されていないペインへの `any` も管理者リクエストであり、ペイン自身のチェックにも通る必要があります。ただし bridge-only ノードでも、ポリシーを持つペインへのそのような起動は SSH ログインから行えます(下の「ペイン制御」を参照)。
+- **ハンドオフ後のプラグイン。** サーバーの子孫プロセスは `unknown` です。ライブハンドオフの前に以前のサーバーが起動したプラグインプロセスは init に付け替えられ、`outside` と分類されます。
+- **ホストプロンプト呼び出し元(waker)。** `herdr access caller add <name> --host-prompt` は、このホスト用のトークンを 1 つ登録します。このホストから、名前を持つ任意のエージェントペインに `agent prompt` だけを送れます。ペインの `accept_from` リストと `human-only` モードは意図的に通過します。SSH 経由、herdr がブロック中と見ているエージェント、`remote_input = "bridge-only"` でのこのノードのブリッジ、`wake` 設定が `deny` のペイン、そしてそれ以外のすべてのメソッドに対しては拒否されます。ペインは `access pane set <pane> --wake deny`、または `[access.<name>]` か `[access.default]` の `wake = "deny"` で除外できます。トークンファイルを読める同じ uid の任意のプロセスは、この規則の範囲内で waker として動作できます。この規則はペインのエージェント名と状態を読むため、保護されたペインに向けた rename とエージェントのレポートは、他のペイン、unknown またはリモートの呼び出し元、ホストプロンプト呼び出し元、別のペインにバインドされた名前付き呼び出し元からは拒否されます。そのペイン自身のプロセス、すべてのペインの外側にいる呼び出し元、そのペインにバインドされた呼び出し元は引き続き送れます。waker があるホストでは、すべてのペインが保護されているものとして扱われます。詳しい規則は CLI リファレンスとフォークの `docs/fork.md` にあります。
+- **ペイン制御は bridge-only の規則をすり抜けます。** bridge-only の規則は `Input` だけが対象です。bridge-only ノードでは、SSH ログインはポリシーのないペインでエージェントを起動できません(それは `Input` です)が、すでにポリシーを持つペインへの `agent start` はペイン制御なので、より緩い `--accept-from` や `any` を含めてそこでは起動できます。制限のない鍵は所有者です(最初の項目を参照)。
+- **v1 の既知の回避方法。** ターミナル attach(ペイン内からの `herdr agent attach` と、SSH 経由のリモート attach)は入力モードだけで制限され、許可リストでは制限されず、`remote_owner_tui = "deny"` でも止まりません。モードが `any` のペインは、誰からの attach 入力も受け付けます。Control リクエスト(close、`server stop`、`server reload-config`、`server ssh-agent register`、プラグインとカスタムコマンド、および保護されていないペインに対する rename とエージェントのレポート)は制限されません。`server stop` はサービス拒否であり、誤送信ではありません。他のペインの出力の読み取りも制限されません。`pane focus` と `agent focus` は、入力中に TUI のフォーカスを保護されたペインへ移せます。
+- **ライブハンドオフ。** `herdr server live-handoff --import-exe` は、許可リストのないビルドに差し替えられます。アクセスポリシー、入力モード、bridge-only 設定、呼び出し元トークンのいずれかが一度でも使われた後は、保護されたペインがすべて閉じられた後やサーバーの再起動後でも、保存されたセッションが続く限り、ハンドオフはすべてのペインの外側にいる呼び出し元以外から拒否されたままです。アクセスを一度も使っていないノードは変わらず、開いたままです。読み取れない、または新しい herdr のセッションファイルは、ラッチされた状態で始まります。ラッチが終わるのは保存されたセッションがなくなるとき(たとえばセッションファイルの削除や欠落)だけで、ラッチのないビルドへのハンドオフやダウングレードはラッチを失わせます。
+- **入力モード**(`human-only`)が区別できるのは、API 入力とクライアントでのキー入力です。所有者と、すべてのペインの外側から TUI を操作するエージェント(`expect`、`script`、リモートの `herdr --remote`)は区別できず、そのクライアントは人間として扱われます。herdr の外側で PTY に届く入力(`TIOCSTI`、`ptrace`)は検出されません。ポップアップの入力は記録されますが、ペインのポリシーやモードの対象にはなりません。`access pane set --input-mode` で付けた印は、あるエージェントの 1 回の実行に属します。そのエージェントが終了または置き換えられたとき、およびエージェントのいなかったペインに最初のエージェントが現れたときに解除されます。エージェントが識別されているがそのセッションがまだ分からない間(プロセスを読めておらず、フックのセッション参照もない間)に設定され、モードが `any` でない印は保留になります。保留の印はそのエージェントのために残り、次に現れたセッションキーで完成します。保留の印は、検出がエージェントなしを報告すると解除され、サーバーの再起動後には復元されません。セッションが分かる前に設定された明示的な `any` は、エージェントが次に識別された時点で解除されるため、既定が適用されます。完成した印は、エージェントのセッションキーが変わったとき、およびどちらの側でもエージェントのプロセスを読めないときに解除されます。最初の検出より前、`agent start` の待機中に設定した印は、その検出の時点で解除されます。いずれも安全側の動作で、印は通知なしに消え、モードが `any` のペインは既定のモードを再び受け取り、明示的な `human-only` は `human-only` のままです。このルールはペインが次に変化したときに実行され、復元時には実行されないため、古い印はペインの次のイベントまで既定を止めることがあり、その間 `access pane get` は `explicit` と表示します。ライブハンドオフの後は最初のプローブまでエージェントのプロセスが分からないため、それより前のペインイベントは完成した有効な印を解除することがありますが、これも安全側です。
+- **Windows。** 呼び出し元の系統を取得できないため、いずれかのポリシーをバインドするとすべての呼び出し元が `unknown` となり拒否されます。Windows ビルドは未検証です。
+
 ## ソケットトランスポート
 
 Herdr はローカルソケット上の改行区切り JSON を使います。Unix では Unix ドメインソケットです。Windows では名前付きパイプです。

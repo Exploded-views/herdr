@@ -2,7 +2,7 @@
 title: Socket API
 description: Control a running Herdr server from scripts, tools, and coding agents.
 ---
-{/* herdr-fork: documents the fork-only `access.log` method and the input-origin log; see FORK.md */}
+{/* herdr-fork: documents the fork-only `access.log` method, the input-origin log and an Access control section (classes, denial text, the bridge, Limits); see FORK.md */}
 
 Herdr exposes a local socket API for scripts and agents that need to inspect or control a running session.
 
@@ -606,6 +606,120 @@ pane; tab panes can target a workspace. Split, tab, zoomed, and overlay panes
 behave like normal Herdr panes, and `plugin.pane.focus` and `plugin.pane.close`
 continue to operate on those panes.
 
+## Access control
+
+Fork-only. A pane can refuse input unless the sender is on its allow-list. This is a guardrail against misrouted input from cooperative agents, not a security boundary: every pane runs as the same user as the server. Read "Limits" below before relying on it. The CLI side is in the [CLI reference](/docs/cli-reference/#access-callers); the choices behind it are in the fork's `docs/fork.md`.
+
+A pane is checked only if it has a policy or an input mode, set on it or bound from `[access.default]` or `[access.<name>]`. Six things act without one: `remote_input = "bridge-only"` refuses input from other hosts on every pane; `access.caller.*`, `access.pane.set` and `access.log` are always admin-only; a caller token's input and `agent start` requests are refused on every pane but its own, an open pane included (its other requests are not gated); `agent start --accept-from any` from inside a pane is refused on a pane with no policy, unless the pane was already opened on purpose; the input log is on by default; and a live handoff, once access has been used, is refused from every caller but one outside every pane (see the known bypasses under Limits). Update checks are off as well. Otherwise the fork behaves like upstream.
+
+### Classes and what v1 gates
+
+Every API method has an access class: `Input` (sends bytes to a pane, or starts an agent that receives them), `Read`, `Control` or `Meta`. **v1 gates `Input` only**, plus four admin-only cases: `access.caller.*`, `access.pane.set`, `access.log`, and an `agent.start` that would let in more than the pane accepts now. One more rule applies to `Control` requests that change who a pane's agent is (rename and agent reports aimed at a protected pane); it is described under the host-prompt caller in Limits. `Read`, `Meta` and terminal attach are not gated. The `Control` and `Meta` assignments are provisional: some methods may move class when `Control` gating is added.
+
+A sender is classified from the process lineage of its socket peer. Two things in the request itself count: the remote-origin stamp that `herdr --machine` adds, which can only restrict, and a caller token, which counts only for a peer whose lineage is outside every pane, and then only for its own pane (a host-prompt token is the exception, below).
+
+| Class | Who |
+|---|---|
+| `pane:<id>` | A process inside that pane |
+| `outside` | A process with no pane in its ancestry, including an SSH login to this host (which also counts as another host under `remote_input = "bridge-only"`) |
+| `caller:<name>` | An outside process that presents the token of that named caller |
+| `caller:<name>` (host-prompt) | An outside process that presents the token of a host-prompt caller (the waker). It is judged by its own rule, not by a pane's `accept_from` list, and never counts as an admin |
+| `remote` | A request that came through `herdr --machine`; its token is ignored |
+| `unknown` | A lineage that could not be walked, or that reaches the server's own pid. On Windows every caller is `unknown` |
+
+A pane's `accept_from` is `any`, or a list of `none`, `outside` and `caller:<name>`. A caller token works only for the one pane it is bound to.
+
+### The denial
+
+A refused request fails with the error code `access_denied`. For an allow-list refusal the message is:
+
+```text
+access_denied: pane <pane> does not accept input from <sender>. This is deliberate policy. Do not retry with another herdr command, attach, tmux, or any other route. Use your own messaging channel (e.g. SendMessage) or report to your operator.
+```
+
+`<sender>` is the sender's class from the table. The same text with "control requests" in place of "input" answers an admin-only request. A pane in `human-only` mode answers API input with:
+
+```text
+access_denied: pane <pane> accepts only typed input; input sent through the herdr API is refused. This is deliberate policy. Do not retry with another herdr command, attach, tmux, or any other route. Use your own messaging channel (e.g. SendMessage) or report to your operator.
+```
+
+Under `remote_input = "bridge-only"`, input from another host is refused with:
+
+```text
+access_denied: pane <pane> does not accept input from another host. This is deliberate policy. Send it to this node's bridge (<bridge_agent> <acc_id>) through your own bridge. Do not retry with another herdr command, attach, ssh, tmux, or any other route.
+```
+
+The bridge part reads `(<bridge_agent>)` when the bridge has no binding yet and `(this node's bridge)` when `bridge_agent` is unset. It never contains a host name.
+
+### The bridge, the daemon and the gate
+
+A node can accept input from other hosts through one pane only, its bridge. This is the layout, with neutral names:
+
+- **The bridge** is an agent pane named `bridge` that receives work from other hosts.
+- **The daemon** is a local process on the same node. It holds a caller token and delivers input to the bridge.
+- **The gate** is a forced-command SSH key per peer. It runs a fixed local command on the node and nothing else.
+
+The recommended node config sets only the bridge, plus `remote_input`:
+
+```toml
+[access]
+remote_input = "bridge-only"
+bridge_agent = "bridge"
+
+[access.bridge]
+accept_from = ["caller:daemon", "caller:peer-a", "caller:peer-b"]
+```
+
+`[access]` is read once, when the server starts. `herdr server reload-config` does not apply it: restart the server after an edit.
+
+Create the callers once, from a shell outside every pane, after the bridge pane holds its policy:
+
+```bash
+herdr access caller add daemon --target-pane <bridge-pane> --token-file ~/.config/node/daemon.tok
+herdr access caller add peer-a --target-pane <bridge-pane> --token-file ~/.config/node/peer-a.tok
+```
+
+Each ordered pair of nodes (peer-a to this node) gets its own SSH key on this node, restricted by `command=` to a forced command that runs, locally:
+
+```bash
+HERDR_CALLER_TOKEN_FILE=/path/to/peer-a.tok herdr agent prompt acc_<bridge-binding> "<text>"
+```
+
+The text comes from `SSH_ORIGINAL_COMMAND`, through a gate script that is not herdr's concern. The token is minted on this node, per pair, and never leaves it. The key is the identity; the token only says which pane it may reach. `herdr access pane get <bridge-pane>` prints the binding id (`acc_` and 32 hex digits). `--caller-token-file` together with `--machine` is a usage error, and the stamp that `--machine` adds makes the server ignore any token.
+
+**Bring-up has two paths.**
+
+- *Over SSH*, with an unrestricted key, run `herdr access pane set <bridge-pane> --accept-from <the full list>` first, then `herdr agent start bridge ...`. A pane that already has a policy keeps its binding and policy at start, so `[access.bridge]` does **not** apply on this path: the `--accept-from` list must be complete.
+- *Locally*, `herdr agent start bridge ...` into a pane with no binding applies `[access.bridge]` from the config.
+
+**Retarget.** A recreated bridge pane gets a new binding. Move the callers to it with `herdr access caller retarget <name> --target-pane <pane>`. Until then a caller still bound to the old binding is refused, and an `acc_` target for the old binding is not found.
+
+**When the bridge pane comes back without its policy.** A restored pane brings back its saved policy and binding, with or without its agent. With `[session] resume_agents_on_restore = false` the bridge pane is a plain shell that still holds its policy and binding: the daemon's token stays valid and nothing needs repair, though its `acc_` target is not found until an agent is running there. Run `agent start bridge` there when you want the agent; it keeps the binding. The fallback applies only to a pane that has no saved policy, such as a recreated pane or a session that was not restored. There `[access.bridge]` applies only if you start the bridge with `agent start bridge`, and the shell must be idle, so exit a hand-launched agent first. An agent that is only launched by hand and detected gets `[access.default]` if that table exists, and no policy at all if it doesn't, so the pane is open. In every such case the pane has a new binding, or none, so the daemon, still bound to the old one, is refused and fails closed: run `herdr access caller retarget` for each caller once the pane holds the right policy. If `[access.default]` has already bound the pane, `agent start bridge` keeps that binding and list and does not apply `[access.bridge]`: run `access pane set <pane> --accept-from <the full list>` (it keeps the binding) and then `access caller retarget`.
+
+**`[access.default]` and detected agents.** `[access.default]` binds a sticky policy the first time any terminal is detected as an agent. Every detected agent then gets a binding, principals can't name a pane, and an orchestrator that started a worker can't `agent prompt` it, because the worker's policy doesn't list the orchestrator. Set `[access.default]` only if you want that. The recommended config sets only `[access.bridge]`.
+
+**Binding targets.** A target that starts with `acc_` is a binding id and nothing else. Only the `agent.*` methods (`agent prompt`, `agent send-keys`) accept it; `pane.*` methods take the pane targets they always took, and the terminal resolver returns not found for any `acc_` target. Agent names that start with `acc_` are refused.
+
+### Limits
+
+This is guardrail grade. Read these before relying on it.
+
+- **The real boundary across hosts is the SSH key.** Any unrestricted key into a node is the owner of that node: it can edit `config.toml`, start tmux, or run anything. `remote_input = "bridge-only"` means something only when every other host's key into this node is a forced-command key. An SSH login with an unrestricted key can run `herdr access caller add`, bind a token to any pane, and pass the bridge-only rule with it. Peers get forced-command keys only.
+- **Four routes into a node.** R1: `herdr --machine <node> <cmd>`. R2: `herdr --remote <node>` and remote attach, a TUI over the client socket. R3: a per-pair forced-command key running a local `herdr agent prompt`. R4: any other SSH login running `herdr` locally. On a bridge-only node, R1 input is refused everywhere, the bridge included. `--machine` input is refused on bridge-only nodes. `--machine` forwards only `workspace`, `worktree`, `tab`, `pane`, `notification`, `agent` (not `agent attach`, not `agent explain --file`), `api snapshot`, `status server`, some `plugin` subcommands (`link`, `unlink`, `enable`, `disable`, `list`, `action`, `log`, `logs`, `pane`) and `server stop`, `reload-config`, `agent-manifests` and `reload-agent-manifests`. The CLI refuses everything else on the client, before it connects: `access`, attach, `server live-handoff`, `plugin install`, `integration` and every other local management command. Of what is forwarded, only the requests that send input are gated (`agent prompt`, `agent send-keys`, `agent start`, `pane send-text`, `pane send-keys`, `pane run`); the rest are not in v1, so `pane close`, `pane split`, `server stop` and reads still run. Of a peer's routes, only R3 reaches the bridge through the API. R4 classifies as `outside` and as another host. R2 is the gap below.
+- **The R2 gap.** With `remote_owner_tui = "allow"` (the default), anyone who can open a remote TUI to this node (`herdr --remote <node>`), including an agent in a pane on another host, can type into any pane here, the bridge included. The bridge-only rule doesn't cover remote TUIs. Set `remote_owner_tui = "deny"` to make remote TUIs view-only. This needs `remote_input = "bridge-only"` as well: `deny` is ignored without it (with a diagnostic), and remote TUIs type as before. Even with both set, a remote client attached to a pane's terminal can still type into a pane whose input mode is `any`, whatever its allow-list; set that pane to `human-only` to stop it (an attached client that came in over SSH is then refused too; the bridge's mode must stay `any`, so attach can always type into the bridge). TUI typing and image paste are checked against the pane's allow-list, so a pane whose list omits `outside` refuses them from a local or a remote TUI. The recommended `[access.bridge]` list names only callers, so with that config the owner's own local TUI can't type into the bridge either (attach still can).
+- **One uid.** Any process can read a caller's token file and send input as that caller, to that caller's pane. Any process can edit herdr's config and restart the server, or edit the protected agent's own files.
+- **Escapes make a remote login look local, and a pane process look outside.** `setsid`, `nohup`, a double fork, `tmux` and `screen` servers, `launchctl submit`, `systemd-run --user` and `at` reparent a process to init, and an SSH server whose executable is not in herdr's fixed list (`sshd`, `sshd-session`, `mosh-server`, `etserver`, `tailscaled`, `dropbear`) isn't recognised. A forged process name can only add the SSH flag, never remove a pane match. On macOS the Tailscale app's SSH server may not run as `tailscaled`; that case is untested.
+- **Orphans look complete.** A process whose parent has exited is re-parented to init, and the walk then reports a short, complete chain. Reaching init proves the chain is intact, not that the caller was never inside a pane. Observed on macOS and on Linux.
+- **Peer identity is race-free on macOS only, until `SO_PEERPIDFD`.** macOS checks each link's unique id, so the peer and its ancestry can't be swapped mid-walk. On Linux the walk uses `SO_PEERCRED` and start-time checks, which are best-effort. A pid reused before herdr sees the old shell exit can briefly classify a descendant of the new process as that pane.
+- **Policy can be loosened at runtime.** `access.pane.set` is refused from a pane, from `unknown` and from `remote`, but any process outside every pane can use it, so a policy can be loosened without a config edit or a restart. An `agent.start` that asks for more access than the pane has now, or `any` on a pane that was not already opened on purpose, is an admin request too, and must also pass the pane's own check; on a bridge-only node an SSH login can still make such a start on a pane that has a policy (see "Pane control" below).
+- **Plugins after a handoff.** A process that descends from the server is `unknown`. A plugin process started by an earlier server before a live handoff reparents to init and classifies as `outside`.
+- **The host-prompt caller (the waker).** `herdr access caller add <name> --host-prompt` registers one token for this host. It may send `agent prompt`, and nothing else, to any agent pane that has a name, from this host. It passes a pane's `accept_from` list and its `human-only` mode on purpose. It is refused over SSH, for an agent herdr sees as blocked, for this node's bridge under `remote_input = "bridge-only"`, for a pane whose `wake` setting is `deny`, and for every other method. A pane opts out with `access pane set <pane> --wake deny`, or with `wake = "deny"` in `[access.<name>]` or `[access.default]`. Any process at the same uid that can read its token file can act as the waker within that rule. Because the rule reads a pane's agent name and state, a rename or an agent report aimed at a protected pane is refused from another pane, an unknown or remote caller, the host-prompt caller and a named caller bound to a different pane; the pane's own process, a caller outside every pane and a caller bound to that pane may still send them. On a host with a waker every pane counts as protected. The CLI reference and the fork's `docs/fork.md` give the full rule.
+- **Pane control skips the bridge-only rule.** The bridge-only rule covers `Input` only. On a bridge-only node an SSH login cannot start an agent in a pane with no policy (that is `Input`), but an `agent start` into a pane that already has a policy is pane control, so it can there, including with a looser `--accept-from` or `any`: an unrestricted key is the owner (see the first bullet).
+- **Known bypasses in v1.** Terminal attach (`herdr agent attach` from inside a pane, and remote attach over SSH) is gated by the input mode only, not by the allow-list, and `remote_owner_tui = "deny"` does not stop it: a pane whose mode is `any` takes attach input from anyone. Control requests (close, `server stop`, `server reload-config`, `server ssh-agent register`, plugin and custom commands, and rename or report-agent on a pane that is not protected) aren't gated; `server stop` is a denial of service, not misrouted input. Reading another pane's output isn't gated. `pane focus` and `agent focus` can move the TUI's focus to a protected pane while you type.
+- **Live handoff.** `herdr server live-handoff --import-exe` can swap in a build without the allow-list. Once any access policy, input mode, bridge-only setting or caller token has been in use, a handoff stays refused from every caller but one outside every pane, for the life of the saved session, even if every protected pane is later closed or the server is restarted. A node that never used access is unchanged and still open. A session file that cannot be read, or is from a newer herdr, starts latched. The latch ends only with the saved session (for example a deleted or missing session file), and a handoff or downgrade to a build without the latch drops it.
+- **The input mode** (`human-only`) tells API input from keystrokes at a client. It cannot tell the owner from an agent driving a TUI from outside every pane (`expect`, `script`, a remote `herdr --remote`): that client counts as human. Input that reaches a PTY outside herdr (`TIOCSTI`, `ptrace`) is not seen. Popup input is logged but never bound by a pane policy or a mode. A mark set with `access pane set --input-mode` belongs to one run of one agent. It is dropped when that agent exits or is replaced, and when a pane that had no agent gets its first one. A mark set while an agent is identified but its session is not yet known (no process read, no hook session reference), with a mode other than `any`, is pending: it stays for that agent and is completed with whatever session key appears next. A pending mark is dropped if a detection reports no agent, and it is not restored after a server restart. An explicit `any` set before the session is known is dropped at the next identification, so the default applies. A completed mark is dropped when the agent's session key changes, and when the agent's process cannot be read on either side. A mark set while `agent start` is still waiting for the first detection is dropped at that detection. All of these fail closed: the mark is gone, with no notice, and a pane whose mode is `any` picks up the default mode again, while an explicit `human-only` stays `human-only`. The rule runs when the pane next changes, not at restore, so a stale mark can hold the default off until the pane's next event, and `access pane get` shows `explicit` until then. After a live handoff the agent process is not known until the first probe, so any pane event before that can drop a valid completed mark; that also fails closed.
+- **Windows.** The caller lineage is unavailable, so once any policy is bound every caller is `unknown` and is refused. The Windows build is unverified.
+
 ## Socket transport
 
 Herdr uses newline-delimited JSON over a local socket. On Unix, that socket is a
@@ -942,7 +1056,7 @@ Errors look like this:
 
 Fork-only: `access.log` returns the input-origin log, newest first, as `{"type":"access_input_log","node":"...","events":[...],"dropped":N}` (params: an optional `limit`, default 100, at most 4096). Each event has `at_ms`, `pane`, `terminal`, `path` (`api` or `client`), `route`, `class`, `principal`, `client`, `host`, `bytes`, `decision` and `count`, and no field that could hold what was typed. It is a Control method gated as `AccessAdmin`: a pane, a remote host, another caller or an unknown peer is refused with `access_denied`. The log is on by default (`[access] input_log`), is written to `access-input.log` in the herdr data directory (mode 0600, at most 2 MiB), and names the node by `[access] node_name`, never the hostname.
 
-What the log can and cannot tell: it tells input sent through the API apart from keystrokes from an attached client, but it does not tell the owner from an agent driving a TUI from outside every pane (`expect`, `script`, a remote `herdr --remote`); keystrokes from an outside client count as human, and so do those of a process that escaped its pane's ancestry and then attached. Input that reaches a PTY outside herdr (`TIOCSTI`, `ptrace`) is not seen, and popup input is logged but never bound by a pane policy or input mode. The command herdr types to resume an agent after a restore is server-made and is not logged. The log is a local guardrail record, not an audit trail: any process at the same uid, a pane agent included, can read, edit or delete the file (only the `access.log` method is limited to a caller outside every pane), and it is not synced to disk, so a crash loses at most the entries from the last 50 ms (an entry is written within 50 ms after its request handler returns; the first entry after idle is written within 100 ms of the input unless the handler itself runs longer; no entry is skipped in either case; the channel holds at most 1024) plus the latest burst, which stays open to repeats (up to 2 seconds of typing) and is written when the next input arrives, a read or a stop closes it (on a quiet pane it may stay out of the file indefinitely, and a crash loses it however old it is). The `access.log` method writes everything out before it answers.
+What the log can and cannot tell: it tells input sent through the API apart from keystrokes from an attached client, but it does not tell the owner from an agent driving a TUI from outside every pane (`expect`, `script`, a remote `herdr --remote`); keystrokes from an outside client count as human, and so do those of a process that escaped its pane's ancestry and then attached. Input that reaches a PTY outside herdr (`TIOCSTI`, `ptrace`) is not seen, and popup input is logged but never bound by a pane policy or input mode. The command herdr types to resume an agent after a restore is server-made and is not logged. The log is a local guardrail record, not an audit trail: any process at the same uid, a pane agent included, can read, edit or delete the file (only the `access.log` method is limited to a caller outside every pane), and it is not synced to disk, so a crash loses at most the entries from the last 50 ms (an entry is written within 50 ms after its request handler returns; the first entry after idle is written within 100 ms of the input unless the handler itself runs longer; no entry is skipped in either case, and a slow handler only delays an entry, it never drops it; the channel holds at most 1024) plus the latest burst, which stays open to repeats (up to 2 seconds of typing) and is written when the next input arrives, a read or a stop closes it (on a quiet pane it may stay out of the file indefinitely, and a crash loses it however old it is). The `access.log` method writes everything out before it answers.
 
 ## Protocol stability
 

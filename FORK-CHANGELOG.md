@@ -45,6 +45,22 @@ The full list, with each change marked *upstream candidate* or *fork-only*, is b
   for them, and a rename into the bridge's name or a name with its own `[access.<name>]`
   section needs the pane's owner. A config section skipped for a bad key now fails closed on
   its `wake`. *fork-only*
+- Documented: an `agent start --accept-from` that asks for more access than the pane has now, or
+  `any` on a pane that was not already opened on purpose, is an admin request and must also pass
+  the pane's own check; on a bridge-only node an SSH login can still make such a start on a pane
+  that has a policy, because an unrestricted key is the owner. *fork-only*
+- Documented: `herdr access caller rotate` makes the server invalidate the old token before the
+  CLI writes the new file, so after an interrupted `rotate` the old token no longer works and the
+  new one was not saved; run `rotate` again. *fork-only*
+- Documented: a slow request handler only delays an input-log entry; it never drops it. The
+  `herdr access` help text says the same. *fork-only*
+- Tests: the caller-token log test runs over eight token forms (newline, NUL and oversized
+  included), the `run_server` and bootstrap environment drop is pinned under an env lock, the
+  input-log writer's wait for an old first entry is pinned, a Windows assert no longer prints
+  random bytes on failure, and the ssh end-to-end tests fail instead of skipping when `CI` is
+  set. More mutants cover them. These change nothing at run time. *fork-only*
+- The denylist scan's stray-`#` error names the `[#]` escape, and its docstring states the run
+  rules exactly. *fork-only*
 - `herdr --version` stays identical to upstream's (`herdr 0.9.5`). The fork identity is in
   `herdr status` instead. The tagged line (`herdr 0.9.5 (fork v0.9.5-ev.3)`) is deferred until
   crewkit accepts `herdr X.Y.Z (fork vTAG)`; it is one constant (`VERSION_LINE_NAMES_FORK`). *fork-only*

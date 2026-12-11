@@ -18,4 +18,6 @@ Custom command bindings (`[[keys.command]]`) are user-defined tables and are not
 listed per key here; see
 [Custom command keybindings](/docs/configuration/#custom-command-keybindings).
 
+Fork-only: the `[access.default]` and `[access.<name>]` tables are user-defined too (the name is an agent name), so they are not listed per key. Each takes `accept_from` (`any`, or a list of `none`, `outside` and `caller:<name>`), `input_mode` (`any` or `human-only`) and `wake` (`allow` or `deny`: whether the host-prompt caller may prompt the pane; a section that sets only `wake` binds no policy). `[access.default]` binds a sticky policy to each agent the first time it is detected; `[access.<name>]` binds when `herdr agent start <name>` starts the agent in a pane that has no binding. The agent names `remote_input`, `bridge_agent`, `remote_owner_tui`, `input_log` and `node_name` are reserved: an agent can't be started or renamed to one, because they are `[access]` keys. See [Access control](/docs/socket-api/#access-control).
+
 <ConfigReference />

@@ -468,6 +468,120 @@ v1 没有 Herdr 管理的插件存储 API。`HERDR_PLUGIN_CONFIG_DIR` 和 `HERDR
 
 `plugin.pane.open` 要求已安装、已启用、平台兼容的插件,然后把请求的清单 `[[panes]]` 入口点作为 argv 支撑的终端窗格启动。清单窗格的 `placement` 默认为 `overlay`;请求的 `placement` 可以用 `overlay`、`popup`、`split`、`tab` 或 `zoomed` 覆盖清单。overlay 和 popup 使用活动平铺窗格作为启动上下文。弹窗终端是会话级模态界面,不会改变标签页布局;可选的 `width` 和 `height` 以终端单元格数或 `"80%"` 这样的百分比设置外层尺寸。省略时默认为终端大小的一半,过小的值会限制为弹窗最小尺寸。弹窗没有窗格 id,不属于任何 `pane.*` 或智能体 API,不会发出窗格生命周期事件,会把插件焦点上下文保留在底层平铺窗格上,也不会向其进程导出 `HERDR_PANE_ID`。弹窗启动返回 `ok`;`popup.close` 关闭活动弹窗,没有弹窗时返回 `popup_not_open`。split 和 zoomed 针对已有窗格,tab 可以针对工作区。split、tab、zoomed 和 overlay 打开后表现得像普通 Herdr 窗格,`plugin.pane.focus` 和 `plugin.pane.close` 仍可操作这些窗格。
 
+## 访问控制
+
+仅限 fork。窗格可以拒绝输入,除非发送者在其允许列表中。这是针对协作型智能体误发输入的护栏,不是安全边界:每个窗格都与服务器以同一用户运行。依赖它之前,请先阅读下面的“限制”。CLI 部分见 [CLI 参考](/docs/cli-reference/#access-callers)。
+
+只有设置了策略或输入模式的窗格才会被检查,无论是直接设置在窗格上,还是由 `[access.default]`、`[access.<name>]` 绑定。有六样东西不需要策略也会生效:`remote_input = "bridge-only"` 会在每个窗格上拒绝来自其他主机的输入;`access.caller.*`、`access.pane.set` 和 `access.log` 始终仅限管理员;调用方令牌发出的输入和 `agent start` 请求在自己的窗格之外的每个窗格上都会被拒绝,包括开放的窗格(它的其他请求不受限);窗格内发出的 `agent start --accept-from any` 在没有策略的窗格上会被拒绝,除非该窗格已被有意开放;输入日志默认开启;访问功能一旦被使用过,实时 handoff 就只接受来自所有窗格之外的调用方的请求(见“限制”中的已知绕过方式)。更新检查也已关闭。除此之外,fork 的行为与上游相同。
+
+### 类别与 v1 限制的范围
+
+每个 API 方法都有一个访问类别:`Input`(向窗格发送字节,或启动会接收字节的智能体)、`Read`、`Control` 或 `Meta`。**v1 只限制 `Input`**,另外有四种仅限管理员的情况:`access.caller.*`、`access.pane.set`、`access.log`,以及会让窗格接受比当前更多来源的 `agent.start`。此外,改变窗格智能体身份的 `Control` 请求(针对受保护窗格的 rename 和智能体上报)还有一条规则,见“限制”中的主机提示调用方。`Read`、`Meta` 和终端 attach 不受限制。`Control` 和 `Meta` 的归类是暂定的:加入 `Control` 限制时,部分方法可能改变类别。
+
+发送者根据其套接字对端的进程谱系(lineage)分类。请求本身有两样东西也会被计入:`herdr --machine` 加上的远程来源标记(只会收紧),以及调用方令牌(只对谱系在所有窗格之外的对端有效,而且只对其自己的窗格有效;主机提示令牌是例外,见下)。
+
+| 类别 | 对象 |
+|---|---|
+| `pane:<id>` | 该窗格内的进程 |
+| `outside` | 祖先中没有窗格的进程,包括登录到本主机的 SSH 会话(在 `remote_input = "bridge-only"` 下它同时也算作另一台主机) |
+| `caller:<name>` | 出示该具名调用方令牌的外部进程 |
+| `caller:<name>`(主机提示) | 出示主机提示调用方(waker)令牌的外部进程。它按自己的规则判断,而不是按窗格的 `accept_from` 列表,也从不被视为管理员 |
+| `remote` | 经由 `herdr --machine` 到达的请求;其令牌会被忽略 |
+| `unknown` | 无法遍历的谱系,或到达服务器自身 pid 的谱系。在 Windows 上,所有调用方都是 `unknown` |
+
+窗格的 `accept_from` 是 `any`,或由 `none`、`outside` 和 `caller:<name>` 组成的列表。调用方令牌只对与它绑定的那一个窗格有效。
+
+### 拒绝
+
+被拒绝的请求以错误码 `access_denied` 失败。允许列表拒绝时的消息为:
+
+```text
+access_denied: pane <pane> does not accept input from <sender>. This is deliberate policy. Do not retry with another herdr command, attach, tmux, or any other route. Use your own messaging channel (e.g. SendMessage) or report to your operator.
+```
+
+`<sender>` 是上表中的发送者类别。仅限管理员的请求会得到同样的文字,只是把“input”换成“control requests”。处于 `human-only` 模式的窗格对 API 输入返回:
+
+```text
+access_denied: pane <pane> accepts only typed input; input sent through the herdr API is refused. This is deliberate policy. Do not retry with another herdr command, attach, tmux, or any other route. Use your own messaging channel (e.g. SendMessage) or report to your operator.
+```
+
+在 `remote_input = "bridge-only"` 下,来自另一台主机的输入会被这样拒绝:
+
+```text
+access_denied: pane <pane> does not accept input from another host. This is deliberate policy. Send it to this node's bridge (<bridge_agent> <acc_id>) through your own bridge. Do not retry with another herdr command, attach, ssh, tmux, or any other route.
+```
+
+桥部分在桥还没有绑定时为 `(<bridge_agent>)`,在未设置 `bridge_agent` 时为 `(this node's bridge)`。其中从不包含主机名。
+
+### 桥、守护进程与网关
+
+节点可以只通过一个窗格,即它的桥(bridge),接受来自其他主机的输入。以下用中性名称说明布局:
+
+- **桥**是一个名为 `bridge` 的智能体窗格,接收来自其他主机的工作。
+- **守护进程**是同一节点上的本地进程,持有调用方令牌,把输入送给桥。
+- **网关**是每个对端一把 forced-command 的 SSH 密钥,只在节点上运行固定的本地命令。
+
+推荐的节点配置只设置桥,再加上 `remote_input`:
+
+```toml
+[access]
+remote_input = "bridge-only"
+bridge_agent = "bridge"
+
+[access.bridge]
+accept_from = ["caller:daemon", "caller:peer-a", "caller:peer-b"]
+```
+
+`[access]` 只在服务器启动时读取一次。`herdr server reload-config` 不会应用它:编辑后请重启服务器。
+
+桥窗格拥有策略之后,在所有窗格之外的 shell 里创建一次调用方:
+
+```bash
+herdr access caller add daemon --target-pane <bridge-pane> --token-file ~/.config/node/daemon.tok
+herdr access caller add peer-a --target-pane <bridge-pane> --token-file ~/.config/node/peer-a.tok
+```
+
+每一对有序节点(peer-a 到本节点)在本节点上有自己的 SSH 密钥,通过 `command=` 限制为在本地运行如下 forced command:
+
+```bash
+HERDR_CALLER_TOKEN_FILE=/path/to/peer-a.tok herdr agent prompt acc_<bridge-binding> "<text>"
+```
+
+文本经网关脚本取自 `SSH_ORIGINAL_COMMAND`,网关脚本不在 herdr 的职责范围内。令牌在本节点上按对端创建,从不离开本节点。密钥代表身份,令牌只说明它能到达哪个窗格。`herdr access pane get <bridge-pane>` 会输出绑定 ID(`acc_` 加 32 位十六进制)。`--caller-token-file` 与 `--machine` 同用是用法错误,并且 `--machine` 加上的标记会让服务器忽略任何令牌。
+
+**启动有两条路径。**
+
+- *通过 SSH*(无限制的密钥)时,先运行 `herdr access pane set <bridge-pane> --accept-from <完整列表>`,再运行 `herdr agent start bridge ...`。已经有策略的窗格在启动时保留其绑定和策略,所以这条路径上**不会**应用 `[access.bridge]`:`--accept-from` 列表必须完整。
+- *本地*时,对没有绑定的窗格运行 `herdr agent start bridge ...` 会应用配置中的 `[access.bridge]`。
+
+**重新指向(retarget)。** 重新创建的桥窗格会得到新的绑定。用 `herdr access caller retarget <name> --target-pane <pane>` 把调用方移过去。在此之前,仍绑定旧绑定的调用方会被拒绝,旧绑定的 `acc_` 目标也找不到。
+
+**桥窗格带着没有策略的状态恢复时。** 恢复的窗格无论智能体是否回来,都会带回其保存的策略和绑定。在 `[session] resume_agents_on_restore = false` 下,桥窗格只是一个仍持有策略和绑定的普通 shell:守护进程的令牌仍然有效,无需修复,但在那里有智能体运行之前,它的 `acc_` 目标是找不到的。需要智能体时在其中运行 `agent start bridge`,绑定会保留。备用流程只适用于没有保存策略的窗格,例如重新创建的窗格或未被恢复的会话。此时只有用 `agent start bridge` 启动桥才会应用 `[access.bridge]`,并且 shell 必须处于空闲状态,所以手动启动的智能体要先退出。只是手动启动并被检测到的智能体,若存在 `[access.default]` 就使用它,否则没有任何策略,窗格是开放的。所有这些情况下窗格要么有新的绑定,要么没有绑定,仍绑定旧绑定的守护进程会被拒绝并失败即关闭:窗格拥有正确的策略之后,对每个调用方运行 `herdr access caller retarget`。如果 `[access.default]` 已经绑定了该窗格,`agent start bridge` 会保留那个绑定和列表,不会应用 `[access.bridge]`:先运行 `access pane set <pane> --accept-from <完整列表>`(绑定会保留),再运行 `access caller retarget`。
+
+**`[access.default]` 与被检测到的智能体。** `[access.default]` 会在终端首次被检测为智能体时绑定一个固定的策略。于是每个被检测到的智能体都有了绑定,而主体(principal)无法指名窗格,所以启动了工作者的编排者无法对它执行 `agent prompt`,因为工作者的策略并未列出编排者。只有确实需要时才设置 `[access.default]`。推荐配置只设置 `[access.bridge]`。
+
+**绑定目标。** 以 `acc_` 开头的目标就是绑定 ID,不会有别的含义。只有 `agent.*` 方法(`agent prompt`、`agent send-keys`)接受它;`pane.*` 方法仍使用原有的窗格目标,终端解析器对任何 `acc_` 目标都返回找不到。以 `acc_` 开头的智能体名称会被拒绝。
+
+### 限制
+
+这是护栏级别的保护。依赖它之前请先阅读。
+
+- **跨主机的真正边界是 SSH 密钥。** 进入节点的任何无限制密钥就是该节点的所有者:它可以编辑 `config.toml`、启动 tmux 或运行任何东西。只有当其他主机进入本节点的每把密钥都是 forced-command 密钥时,`remote_input = "bridge-only"` 才有意义。使用无限制密钥的 SSH 登录可以运行 `herdr access caller add`,把令牌绑定到任何窗格,并凭它通过 bridge-only 规则。只给对端 forced-command 密钥。
+- **进入节点的四条路径。** R1:`herdr --machine <node> <cmd>`。R2:`herdr --remote <node>` 和远程 attach(客户端套接字上的 TUI)。R3:每个对端一把 forced-command 密钥,运行本地的 `herdr agent prompt`。R4:其他在本地运行 `herdr` 的 SSH 登录。在 bridge-only 节点上,R1 的输入在所有地方都被拒绝,包括桥。被拒绝的是 `--machine` 的输入。`--machine` 只转发 `workspace`、`worktree`、`tab`、`pane`、`notification`、`agent`(不含 `agent attach` 和 `agent explain --file`)、`api snapshot`、`status server`、部分 `plugin` 子命令(`link`、`unlink`、`enable`、`disable`、`list`、`action`、`log`、`logs`、`pane`),以及 `server stop`、`reload-config`、`agent-manifests` 和 `reload-agent-manifests`。其余一切在连接之前就由客户端的 CLI 拒绝:`access`、attach、`server live-handoff`、`plugin install`、`integration` 以及所有其他本地管理命令。被转发的请求中,只有发送输入的请求会受限(`agent prompt`、`agent send-keys`、`agent start`、`pane send-text`、`pane send-keys`、`pane run`);其余在 v1 中不受限,所以 `pane close`、`pane split`、`server stop` 和读取仍可执行。在对端的各条路径中,通过 API 到达桥的只有 R3。R4 被分类为 `outside` 且视为另一台主机。R2 就是下面的缺口。
+- **R2 缺口。** 在 `remote_owner_tui = "allow"`(默认)时,任何能向本节点打开远程 TUI(`herdr --remote <node>`)的人,包括另一台主机窗格里的智能体,都可以向这里的任何窗格输入,包括桥。bridge-only 规则不覆盖远程 TUI。设置 `remote_owner_tui = "deny"` 可让远程 TUI 变为只读。这还需要 `remote_input = "bridge-only"`:没有它时 `deny` 会被忽略(并给出诊断),远程 TUI 照常输入。即使两者都设置了,附加(attach)到窗格终端的远程客户端仍可向输入模式为 `any` 的窗格输入,不论其允许列表如何;把该窗格设为 `human-only` 可阻止它(此时经 SSH 附加的客户端也会被拒绝;桥的模式必须保持 `any`,所以 attach 始终能向桥输入)。TUI 的键入和图片粘贴按窗格的允许列表检查,所以列表中不含 `outside` 的窗格会拒绝本地或远程 TUI 的这类输入。推荐的 `[access.bridge]` 列表只列出调用方,因此在该配置下,所有者自己的本地 TUI 也无法向桥输入(attach 仍可以)。
+- **同一个 uid。** 任何进程都能读取调用方的令牌文件,并以该调用方的身份向其窗格发送输入。任何进程都能编辑 herdr 的配置并重启服务器,或编辑受保护智能体自己的文件。
+- **逃逸会让远程登录看起来像本地,也会让窗格内的进程看起来像在外部。** `setsid`、`nohup`、双重 fork、`tmux` 和 `screen` 服务器、`launchctl submit`、`systemd-run --user` 和 `at` 会把进程交给 init;可执行文件不在 herdr 固定列表(`sshd`、`sshd-session`、`mosh-server`、`etserver`、`tailscaled`、`dropbear`)中的 SSH 服务器不会被识别。伪造进程名只能添加 SSH 标志,无法去掉窗格匹配。在 macOS 上,Tailscale 应用的 SSH 服务器可能不以 `tailscaled` 运行,该情况未经测试。
+- **孤儿进程看起来是完整的。** 父进程已退出的进程会被重新挂到 init 下,遍历随后报告一条短而完整的链。到达 init 只能证明链是完整的,不能证明调用方从未在窗格内。在 macOS 和 Linux 上都观察到了。
+- **对端身份仅在 macOS 上无竞态,直到支持 `SO_PEERPIDFD`。** macOS 会检查每一环的唯一 ID,因此遍历过程中对端及其祖先不会被替换。Linux 使用 `SO_PEERCRED` 和启动时间检查,是尽力而为。如果 pid 在 herdr 处理旧 shell 的退出之前被复用,新进程的后代可能暂时被归为该窗格。
+- **策略可以在运行时放宽。** `access.pane.set` 会被窗格、`unknown` 和 `remote` 拒绝,但所有窗格之外的任何进程都可以使用它,因此无需编辑配置或重启即可放宽策略。请求比窗格当前更多访问的 `agent.start`,或对尚未被有意开放的窗格使用 `any`,同样是管理员请求,并且还必须通过窗格自身的检查;不过在 bridge-only 节点上,SSH 登录仍可对已有策略的窗格发起这样的启动(见下面的“窗格控制”)。
+- **handoff 之后的插件。** 服务器的后代进程是 `unknown`。由旧服务器在实时 handoff 之前启动的插件进程会被重新挂到 init 下,并被归类为 `outside`。
+- **主机提示调用方(waker)。** `herdr access caller add <name> --host-prompt` 会为本主机登记一个令牌。它只能从本主机向任何有名称的智能体窗格发送 `agent prompt`,不能做别的。它有意通过窗格的 `accept_from` 列表和 `human-only` 模式。以下情况会被拒绝:经由 SSH、herdr 认为处于阻塞状态的智能体、`remote_input = "bridge-only"` 下本节点的桥、`wake` 设置为 `deny` 的窗格,以及所有其他方法。窗格可以用 `access pane set <pane> --wake deny`,或 `[access.<name>]`、`[access.default]` 中的 `wake = "deny"` 退出。能读取其令牌文件的同一 uid 下的任何进程,都可以在这条规则的范围内充当 waker。由于该规则会读取窗格的智能体名称和状态,针对受保护窗格的 rename 和智能体上报,会被其他窗格、unknown 或 remote 调用方、主机提示调用方,以及绑定到其他窗格的具名调用方拒绝;该窗格自己的进程、所有窗格之外的调用方,以及绑定到该窗格的调用方仍可发送。在有 waker 的主机上,每个窗格都视为受保护。完整规则见 CLI 参考和 fork 的 `docs/fork.md`。
+- **窗格控制会绕过 bridge-only 规则。** bridge-only 规则只覆盖 `Input`。在 bridge-only 节点上,SSH 登录不能在没有策略的窗格中启动智能体(那属于 `Input`),但对已有策略的窗格执行 `agent start` 属于窗格控制,所以在那里可以,包括使用更宽松的 `--accept-from` 或 `any`:无限制的密钥就是所有者(见第一项)。
+- **v1 已知的绕过方式。** 终端 attach(窗格内的 `herdr agent attach`,以及经 SSH 的远程 attach)只受输入模式限制,不受允许列表限制,`remote_owner_tui = "deny"` 也拦不住它:模式为 `any` 的窗格接受任何人的 attach 输入。Control 请求(close、`server stop`、`server reload-config`、`server ssh-agent register`、插件和自定义命令,以及对未受保护窗格的 rename 和智能体上报)不受限制;`server stop` 是拒绝服务,不是误发输入。读取其他窗格的输出不受限制。`pane focus` 和 `agent focus` 可以在你输入时把 TUI 焦点移到受保护的窗格。
+- **实时 handoff。** `herdr server live-handoff --import-exe` 可以换成没有允许列表的构建。一旦使用过任何访问策略、输入模式、bridge-only 设置或调用方令牌,即使之后所有受保护的窗格都已关闭或服务器已重启,在已保存会话存续期间,handoff 仍只接受来自所有窗格之外的调用方的请求。从未使用过访问功能的节点不受影响,仍然开放。无法读取或来自更新版本 herdr 的会话文件,会以已锁定状态启动。锁定只会随已保存的会话一起结束(例如会话文件被删除或缺失),handoff 或降级到没有该锁定的构建也会使它消失。
+- **输入模式**(`human-only`)能区分的是 API 输入和客户端上的按键。它无法区分所有者与在所有窗格之外驱动 TUI 的智能体(`expect`、`script`、远程 `herdr --remote`):该客户端视为人类。在 herdr 之外到达 PTY 的输入(`TIOCSTI`、`ptrace`)看不到。弹出窗口的输入会被记录,但不受窗格策略或模式约束。用 `access pane set --input-mode` 设置的标记属于某个智能体的一次运行。该智能体退出或被取代,以及原本没有智能体的窗格迎来第一个智能体时,标记会被清除。如果设置时智能体已被识别但其会话尚不可知(没有读到进程,也没有钩子会话引用),且模式不是 `any`,标记就处于待定状态:它保留给该智能体,并由接下来出现的会话键补全。待定的标记在某次检测报告没有智能体时被清除,服务器重启后也不会恢复。在会话已知之前明确设置的 `any` 会在下次识别到智能体时被清除,因此默认值生效。已补全的标记在智能体的会话键变化时被清除,任何一侧读不到智能体进程时同样清除。在首次检测之前、`agent start` 还在等待时设置的标记,会在检测到智能体时被清除。这些都是失败即关闭:标记会无声消失,模式为 `any` 的窗格会重新获得默认模式,而明确设置的 `human-only` 仍保持 `human-only`。该规则在窗格下次发生变化时运行,而不是在恢复时运行,所以过期的标记可能在窗格的下一个事件之前一直挡住默认值,期间 `access pane get` 显示 `explicit`。实时 handoff 之后,在第一次探测之前不知道智能体进程,因此在此之前的窗格事件可能清除有效的已补全标记;这同样是失败即关闭。
+- **Windows。** 调用方谱系不可用,所以一旦绑定了任何策略,所有调用方都是 `unknown` 并被拒绝。Windows 构建未经验证。
+
 ## Socket 传输
 
 Herdr 在本地 socket 上使用换行分隔的 JSON。在 Unix 上,那个 socket 是 Unix 域 socket。在 Windows 上,是命名管道。
