@@ -81,10 +81,15 @@ fn poll_observing<T>(what: &str, mut check: impl FnMut() -> Result<T, String>) -
     loop {
         match check() {
             Ok(value) => return value,
-            Err(seen) => assert!(
-                Instant::now() < deadline,
-                "timed out waiting for {what}; last seen:\n{seen}"
-            ),
+            Err(seen) => {
+                if Instant::now() >= deadline {
+                    // A plain `poll` has nothing to show; don't print an empty "last seen:".
+                    if seen.is_empty() {
+                        panic!("timed out waiting for {what}");
+                    }
+                    panic!("timed out waiting for {what}; last seen:\n{seen}");
+                }
+            }
         }
         thread::sleep(POLL);
     }
@@ -109,6 +114,12 @@ fn harness_under_ssh() -> bool {
         .iter()
         .any(|name| std::env::var_os(name).is_some());
     if under {
+        // A skip reports green, and these are the only end-to-end tests of the ssh lineage, so
+        // where coverage is required (CI) a harness under ssh is a failure, not a skip.
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the ssh tests cannot run under an ssh harness in CI: SSH_CONNECTION or SSH_TTY is set"
+        );
         eprintln!("skipping: SSH_CONNECTION or SSH_TTY is set, so this harness runs under ssh");
     }
     under

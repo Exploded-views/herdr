@@ -241,6 +241,25 @@ impl InputLog {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Whether the writer is about to block in its idle park (tests).
+    #[cfg(test)]
+    pub fn writer_parked(&self) -> bool {
+        self.shared
+            .pacer
+            .parked
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The batch wait the writer last used, in milliseconds (tests).
+    #[cfg(test)]
+    pub fn last_batch_wait_ms(&self) -> Option<u64> {
+        self.shared
+            .pacer
+            .last_wait_ms_plus_one
+            .load(std::sync::atomic::Ordering::SeqCst)
+            .checked_sub(1)
+    }
+
     /// Deliver the wake-up the input path owes the writer, as the server does after a reply
     /// (through `WakeAfterReply`). Tests and the bench call it directly.
     #[cfg(test)]
@@ -439,6 +458,13 @@ pub(crate) struct Pacer {
     /// Times `thread` was locked (tests: the input path must not add to it).
     #[cfg(test)]
     thread_locks: std::sync::atomic::AtomicU64,
+    /// The batch wait the writer last passed to its timed park, in milliseconds plus one (0 is
+    /// none yet). Tests pin the writer's `wait_at` call through it, without a clock.
+    #[cfg(test)]
+    last_wait_ms_plus_one: std::sync::atomic::AtomicU64,
+    /// The writer is about to block in its idle park (tests wait for it, not for a sleep).
+    #[cfg(test)]
+    parked: std::sync::atomic::AtomicBool,
 }
 
 /// How long the writer still waits for a batch whose first entry was queued at `first_ms`,
@@ -626,11 +652,20 @@ pub(crate) fn spawn_writer(
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
+            #[cfg(test)]
+            pacer.parked.store(true, Ordering::SeqCst);
             std::thread::park();
+            #[cfg(test)]
+            pacer.parked.store(false, Ordering::SeqCst);
             pacer.wakes.fetch_add(1, Ordering::Relaxed);
             // A flush or a read is waiting for the answer: no batch wait.
             if !pacer.urgent.swap(false, Ordering::SeqCst) {
-                std::thread::park_timeout(pacer.wait_at(now_ms()));
+                let wait = pacer.wait_at(now_ms());
+                #[cfg(test)]
+                pacer
+                    .last_wait_ms_plus_one
+                    .store(wait.as_millis() as u64 + 1, Ordering::SeqCst);
+                std::thread::park_timeout(wait);
                 pacer.wakes.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -1107,6 +1142,36 @@ mod tests {
         }
     }
 
+    /// Wait (hang guard only) until the writer is parked with nothing to do.
+    fn wait_until_parked(log: &InputLog) {
+        let start = std::time::Instant::now();
+        while !log.writer_parked() {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(5),
+                "the writer never reached its idle park"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn the_writer_waits_what_batch_wait_says_for_an_old_first_entry() {
+        // Pins the writer's `wait_at` call without a clock: the first entry was queued a second
+        // ago, so the writer must not wait at all. A writer that waits a full delay instead
+        // passes 50 here.
+        let dir = TestDir::new("writer-wait");
+        let mut log = InputLog::new();
+        log.attach_writer(dir.path().to_path_buf(), "node-a".into())
+            .unwrap();
+        wait_until_parked(&log);
+        log.pacer().notify_at(now_ms().saturating_sub(1000));
+        log.record(ev("t1", DECISION_DENY, 1, 1));
+        log.wake_writer();
+        let _ = wait_in_file(&dir, r#""terminal":"t1""#, std::time::Instant::now());
+        assert_eq!(log.last_batch_wait_ms(), Some(0));
+        log.flush_and_stop();
+    }
+
     #[test]
     fn batch_wait_counts_from_the_first_entry_not_from_the_wake() {
         let ms = std::time::Duration::from_millis;
@@ -1312,9 +1377,9 @@ mod tests {
         let mut log = InputLog::new();
         log.attach_writer(dir.path().to_path_buf(), "node-a".into())
             .unwrap();
-        // Let the writer start and settle into its idle park, or it would find the entry on
-        // its first pass.
-        std::thread::sleep(WRITER_BATCH_DELAY);
+        // Wait for the writer to reach its idle park, or it would find the entry on its first
+        // pass. No sleep stands in for it: a loaded runner may not schedule the thread in time.
+        wait_until_parked(&log);
         log.record(ev("t1", DECISION_DENY, 1, 1));
         std::thread::sleep(WRITER_BATCH_DELAY * 3);
         // The input path only queued the entry and set a flag: no wake-up, nothing written.

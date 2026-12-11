@@ -1,0 +1,14 @@
+# herdr-fork: mutant T9b-M17: an unusable caller token file exits 1 instead of 2 from `herdr access`. Unofficial stopgap; see FORK.md.
+diff --git a/src/cli/access.rs b/src/cli/access.rs
+index a10e1795..1d3fe0c8 100644
+--- a/src/cli/access.rs
++++ b/src/cli/access.rs
+@@ -345,7 +345,7 @@ impl From<String> for Failure {
+ 
+ fn transport_failure(error: io::Error) -> Failure {
+     match super::caller_token::usage_report(&error) {
+-        Some(message) => Failure { message, code: 2 },
++        Some(message) => Failure { message, code: 1 },
+         None => error.to_string().into(),
+     }
+ }

@@ -35,7 +35,7 @@ accepts from as it is. `pane get` prints the pane, its binding, the list, the mo
 `explicit` (an admin chose the mode on purpose) or `default`.
 `log` prints the input-origin log, newest first: who sent each pane input (path, sender
 class, client, host kind, byte count; never the content). It is for a caller outside
-every pane only. An entry is written within 50 ms after its request handler returns; the first entry after idle is written within 100 ms of the input unless the handler itself runs longer. No entry is skipped in either case.
+every pane only. An entry is written within 50 ms after its request handler returns; the first entry after idle is written within 100 ms of the input unless the handler itself runs longer (the latest burst of typing is written when the next input, a read or a stop closes it). A slow handler only delays an entry; it never drops it.
 `--file` reads the log files in the data directory when the server is down.";
 
 pub(super) fn run_access_command(args: &[String]) -> io::Result<i32> {

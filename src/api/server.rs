@@ -1614,30 +1614,48 @@ mod tests {
         }
     }
 
+    /// Every form a token can take on the first line: valid, mistyped, beside a request the
+    /// server refuses, and on a line that is not JSON at all. None may reach the log.
     #[test]
     fn caller_token_never_logged() {
-        let log = SharedLog::default();
-        let writer = log.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish();
-        let (api_tx, _api_rx) = mpsc::unbounded_channel::<ApiRequestMessage>();
-        let (mut client, server, path) = local_stream_pair("caller-token-log");
-        writeln!(
-            client,
-            r#"{{"id":"log1","method":"ping","params":{{}},{PROMPT_LINE_TAIL}"#
-        )
-        .unwrap();
-        let running = Arc::new(AtomicBool::new(true));
-        tracing::subscriber::with_default(subscriber, || {
-            handle_connection(server, &api_tx, &EventHub::default(), &running, None).unwrap();
-        });
-        let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
-        assert!(logged.contains("log1"), "the request was logged: {logged}");
-        assert!(!logged.contains("tok-secret-7"), "token leaked: {logged}");
-        let _ = fs::remove_file(path);
+        let forms: [(&str, String, bool); 8] = [
+            ("string", format!(r#"{{"id":"log1","method":"ping","params":{{}},{PROMPT_LINE_TAIL}"#), true),
+            ("number", r#"{"id":"log1","method":"ping","params":{},"caller_token":987654321,"caller_origin":"remote"}"#.into(), true),
+            ("object", r#"{"id":"log1","method":"ping","params":{},"caller_token":{"t":"tok-secret-7"}}"#.into(), true),
+            ("array", r#"{"id":"log1","method":"ping","params":{},"caller_token":["tok-secret-7"]}"#.into(), true),
+            ("bool", r#"{"id":"log1","method":"ping","params":{},"caller_token":true}"#.into(), true),
+            ("null", r#"{"id":"log1","method":"ping","params":{},"caller_token":null}"#.into(), true),
+            ("unknown method", r#"{"id":"log1","method":"no.such.method","params":{},"caller_token":"tok-secret-7"}"#.into(), false),
+            ("not json", r#"log1 {not json "caller_token":"tok-secret-7""#.into(), false),
+        ];
+        for (name, line, request_is_logged) in forms {
+            let log = SharedLog::default();
+            let writer = log.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::TRACE)
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish();
+            let (api_tx, _api_rx) = mpsc::unbounded_channel::<ApiRequestMessage>();
+            let (mut client, server, path) = local_stream_pair("caller-token-log");
+            writeln!(client, "{line}").unwrap();
+            let running = Arc::new(AtomicBool::new(true));
+            tracing::subscriber::with_default(subscriber, || {
+                // A refused line may end the connection with an error; only the log matters.
+                let _ = handle_connection(server, &api_tx, &EventHub::default(), &running, None);
+            });
+            let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+            if request_is_logged {
+                assert!(
+                    logged.contains("log1"),
+                    "{name}: the request was logged: {logged}"
+                );
+            }
+            for secret in ["tok-secret-7", "987654321"] {
+                assert!(!logged.contains(secret), "{name}: token leaked: {logged}");
+            }
+            let _ = fs::remove_file(path);
+        }
     }
 
     #[test]

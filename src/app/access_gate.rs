@@ -3340,11 +3340,13 @@ mod tests {
             assert!(app.check_access(&send_text(&other_id), &good).is_err());
             let wrong = "f".repeat(64);
             let oversized = "x".repeat(5000);
+            let newline = "not a token\n".to_string();
+            let nul = "tok\u{0}en".to_string();
             let bad_tokens = [
                 wrong.as_str(),
                 "",
-                "not a token\n",
-                "tok\u{0}en",
+                newline.as_str(),
+                nul.as_str(),
                 oversized.as_str(),
             ];
             for bad in bad_tokens {
@@ -3373,7 +3375,9 @@ mod tests {
             assert!(app
                 .check_access(&send_text(&bridge_id), &token_peer(&rotated))
                 .is_err());
-            vec![token, rotated, wrong]
+            // Every non-empty token this test presents. The empty one has nothing to search
+            // for: `contains("")` is always true.
+            vec![token, rotated, wrong, newline, nul, oversized]
         });
 
         let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
@@ -3382,7 +3386,13 @@ mod tests {
             "the denials were logged: {logged}"
         );
         for secret in &secrets {
-            assert!(!logged.contains(secret.as_str()), "token leaked: {logged}");
+            // As given, trimmed (the newline), and as a `{:?}` string would print it (the NUL
+            // and the newline, escaped).
+            let debug = format!("{secret:?}");
+            let forms = [secret.as_str(), secret.trim(), &debug[1..debug.len() - 1]];
+            for form in forms {
+                assert!(!logged.contains(form), "token leaked: {logged}");
+            }
             assert!(
                 !logged.contains(&sha_hex(secret)),
                 "token hash leaked: {logged}"

@@ -67,7 +67,8 @@ real CLI processes started from those panes, a shell-client socket and a simulat
   binary (the `sshd` one copied to a temporary directory under that name). The suite adds no `[[bin]]` or example
   target, so nothing here can reach a release build.
 - The two ssh tests assume the harness is not itself running under ssh; they skip with a message when
-  `SSH_CONNECTION` or `SSH_TTY` is set.
+  `SSH_CONNECTION` or `SSH_TTY` is set, and fail instead of skipping when `CI` is also set, so a CI
+  run can't pass without them.
 - No assertion depends on timing: waits poll for an outcome with a 30 second hang guard, and a refusal is proven by
   a later control input that does arrive while the refused one never does.
 - `live_handoff_carries_access_policy` is Linux only, as upstream leaves its live_handoff binary out of the macOS
