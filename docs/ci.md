@@ -131,7 +131,7 @@ Like every Linux run, from a full clone and not a worktree, with the image alrea
 
 A shard builds the crate once per mutant, so it takes a while. Take the heavy lock first if you run
 this by hand, as for any Linux run. `scripts/fork/test-run-mutants.sh` tests the runner itself with a
-stub `cargo` and runs in a second.
+stub `cargo` and runs in a few seconds.
 
 ## Denylist scan before every push
 
