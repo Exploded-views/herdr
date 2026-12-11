@@ -21,6 +21,32 @@ mkdir -p "$stubs"
 cat >"$stubs/cargo" <<'STUB'
 #!/usr/bin/env bash
 guard=$(sed -n 1p guard.txt)
+if [[ -n ${STUB_HANG:-} ]]; then
+  # A build that ignores SIGTERM and keeps writing into the work copy, as a slow rustc does: the
+  # runner must not wait for it once it is told to stop, and must kill it before removing the copy.
+  trap '' TERM
+  out=$PWD/target # an absolute path, as cargo passes rustc: it outlives a removal of the copy
+  # A grandchild in its own process group, as nextest runs tests: a group signal never reaches
+  # it, so only the runner's walk of the build's process tree can kill it.
+  python3 -c '
+import os, signal, sys, time
+os.setpgid(0, 0)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open(sys.argv[2], "w") as f:
+    f.write(str(os.getpid()))
+for _ in range(600):
+    os.makedirs(sys.argv[1], exist_ok=True)
+    with open(os.path.join(sys.argv[1], "grandchild"), "a") as f:
+        f.write("x\n")
+    time.sleep(0.1)
+' "$out" "$STUB_HANG.gc" &
+  echo "$$" >"$STUB_HANG"
+  for _ in $(seq 600); do
+    mkdir -p "$out" && echo x >>"$out/output"
+    sleep 0.1
+  done
+  exit 0
+fi
 filter=
 prev=
 for arg in "$@"; do
@@ -206,6 +232,46 @@ run 1/1
 write_manifest "U1${tab}stray.patch${tab}f1"
 run 1/1
 [[ $rc -eq 2 ]] && has "did not revert cleanly"; check "an untracked file after the revert exits 2" $? "rc=$rc"
+
+# 15. A time limit sends SIGTERM to the whole process group, then SIGKILL after a grace period.
+#     The runner must stop at once on SIGTERM, even while a build ignores it: kill the build and
+#     its descendants, remove its own work copy and log, then exit 143. A build left running
+#     writes into the copy again after it is removed, so the copy is left behind.
+write_manifest "H1${tab}kill.patch${tab}f1"
+tt=$tmp/term-tmp
+mkdir -p "$tt"
+hang=$tmp/hang.pid
+: >"$tmp/stub.log"
+# The runner leads its own session and process group, as under bitc. python's setsid never forks
+# (util-linux setsid can), so $! is the runner itself; it also works on macOS, which has no setsid.
+MUTANTS_ROOT=$fx STUB_LOG=$tmp/stub.log STUB_HANG=$hang TMPDIR=$tt PATH="$stubs:$PATH" \
+  python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+  bash "$runner" 1/1 >"$tmp/term.out" 2>&1 &
+rpid=$!
+for _ in $(seq 100); do [[ -s $hang && -s $hang.gc ]] && break; sleep 0.1; done
+[[ -s $hang && -s $hang.gc ]]; check "the hanging build and its grandchild started" $?
+kill -TERM -- "-$rpid" 2>/dev/null
+start=$SECONDS
+for _ in $(seq 100); do kill -0 "$rpid" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$rpid" 2>/dev/null && stuck=1 || stuck=0
+[[ $stuck -eq 0 ]]; check "the runner exits within 10 s of SIGTERM while a build ignores it" $? "after $((SECONDS - start)) s"
+if [[ $stuck -eq 1 ]]; then kill -KILL -- "-$rpid" 2>/dev/null; fi
+wait "$rpid"
+rc=$?
+[[ $rc -eq 143 ]]; check "a runner stopped by SIGTERM exits 143" $? "rc=$rc"
+hpid=$(cat "$hang" 2>/dev/null)
+gpid=$(cat "$hang.gc" 2>/dev/null)
+[[ -n $hpid ]] && ! kill -0 "$hpid" 2>/dev/null; check "the hanging build is killed" $? "pid ${hpid:-none}"
+gone() { # pid: not running; a killed process waiting to be reaped (a zombie) counts as gone
+  ! kill -0 "$1" 2>/dev/null || [[ $(ps -o stat= -p "$1" 2>/dev/null) == Z* ]]
+}
+for _ in $(seq 20); do [[ -z $gpid ]] || gone "$gpid" && break; sleep 0.05; done
+[[ -n $gpid ]] && gone "$gpid"
+check "the build's grandchild in its own process group is killed" $? "pid ${gpid:-none}"
+sleep 1 # a build that survived would have written into the copy again by now
+for p in $hpid $gpid; do kill -KILL "$p" 2>/dev/null; done
+left=$(find "$tt" -mindepth 1 -maxdepth 1 | tr '\n' ' ')
+[[ -z $left ]]; check "the work copy and log are removed on SIGTERM" $? "left: $left"
 
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]
