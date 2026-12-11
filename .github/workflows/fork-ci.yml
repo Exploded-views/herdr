@@ -124,7 +124,7 @@ jobs:
           toolchain: 1.96.1
           components: rustfmt,clippy
       - name: Install Rust tools
-        uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: just@1.58.0,cargo-nextest@0.9.148
       - name: Install Bun
@@ -166,7 +166,7 @@ jobs:
           components: rustfmt,clippy
           targets: x86_64-pc-windows-msvc
       - name: Install Rust tools
-        uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-nextest@0.9.148
       - name: Restore Zig compiler
