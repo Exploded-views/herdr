@@ -3385,17 +3385,25 @@ mod tests {
             logged.contains("access denied"),
             "the denials were logged: {logged}"
         );
-        for secret in &secrets {
+        for (index, secret) in secrets.iter().enumerate() {
             // As given, trimmed (the newline), and as a `{:?}` string would print it (the NUL
             // and the newline, escaped).
             let debug = format!("{secret:?}");
             let forms = [secret.as_str(), secret.trim(), &debug[1..debug.len() - 1]];
-            for form in forms {
-                assert!(!logged.contains(form), "token leaked: {logged}");
+            for (form_index, form) in forms.into_iter().enumerate() {
+                // The messages name the token and form by index and the match by byte offset:
+                // neither the log nor the token is printed.
+                assert!(
+                    !logged.contains(form),
+                    "token {index} leaked in form {form_index} at byte {:?}",
+                    logged.find(form)
+                );
             }
+            let hash = sha_hex(secret);
             assert!(
-                !logged.contains(&sha_hex(secret)),
-                "token hash leaked: {logged}"
+                !logged.contains(&hash),
+                "hash of token {index} leaked at byte {:?}",
+                logged.find(&hash)
             );
         }
     }

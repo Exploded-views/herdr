@@ -54,8 +54,12 @@ The full list, with each change marked *upstream candidate* or *fork-only*, is b
   new one was not saved; run `rotate` again. *fork-only*
 - Documented: a slow request handler only delays an input-log entry; it never drops it. The
   `herdr access` help text says the same. *fork-only*
-- Tests: the caller-token log test runs over eight token forms (newline, NUL and oversized
-  included), the `run_server` and bootstrap environment drop is pinned under an env lock, the
+- Tests: the API's caller-token log test runs over eight token forms (string, number, object,
+  array, bool, null, an unknown method and a line that is not JSON), the gate's token-log test
+  checks every non-empty token it presents (newline, NUL and oversized included, as given,
+  trimmed and escaped) and its asserts print an index and a byte offset, never the log or the
+  token, the `run_server` and bootstrap environment drop is pinned (the bootstrap test restores
+  the variable afterwards), the
   input-log writer's wait for an old first entry is pinned, a Windows assert no longer prints
   random bytes on failure, and the ssh end-to-end tests fail instead of skipping when `CI` is
   set. More mutants cover them. These change nothing at run time. *fork-only*
