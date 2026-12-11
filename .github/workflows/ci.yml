@@ -1,3 +1,5 @@
+# herdr-fork: upstream workflow, changed in one line: taiki-e/install-action is pinned to v2.90.19, which
+# extracts with 7z when the Windows image has no unzip. Unofficial stopgap; see FORK.md and docs/ci.md.
 name: CI
 
 on:

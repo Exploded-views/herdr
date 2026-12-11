@@ -1,6 +1,7 @@
 # herdr-fork: fork-only workflow. Every job runs only in Exploded-views/herdr (not upstream,
 # not forks of this fork), and upstream's
-# own workflows are untouched. Linux builds and tests in the same image local runs use
+# own workflows are untouched except one pin in ci.yml (see FORK.md).
+# Linux builds and tests in the same image local runs use
 # (fork-ci.Dockerfile via scripts/fork/linux-test.sh); macOS runs natively, mirroring
 # upstream ci.yml. The mutants job runs the security-guard mutants as a sharded matrix
 # (scripts/fork/run-mutants.sh). Unofficial stopgap; see FORK.md and docs/ci.md.
