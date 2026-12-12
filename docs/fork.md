@@ -35,9 +35,9 @@ Upstream ships no `NOTICE` file, and the fork adds none. Files the fork changes 
 - Nothing is ever pushed upstream. The local `upstream` remote's push URL is
   `DISABLED-never-push-upstream`.
 - Releases are tagged from `integ/next` as `vX.Y.Z-ev.N` (see [releases.md](releases.md)).
-- Upstream's own workflows stay as they are. The fork's checks are in
-  `.github/workflows/fork-ci.yml`, whose jobs skip in upstream's repository (see
-  [ci.md](ci.md)).
+- Upstream's own workflows stay as they are, except one pin in `ci.yml` (see [ci.md](ci.md)).
+  The fork's checks are in `.github/workflows/fork-ci.yml`, whose jobs skip in upstream's
+  repository.
 - **Upstream merge checklist.** Upstream workflows arrive *enabled*. After every
   `git merge upstream/master`, run
   `git diff --name-status <previous upstream>..upstream/master -- .github/workflows`. Disable
