@@ -81,6 +81,8 @@ The full list, with each change marked *upstream candidate* or *fork-only*, is b
   the fork's macOS CI job. Release builds are unchanged. *fork-only*
 - Fork CI checks that FORK.md names every upstream file the fork modifies, against the pinned upstream
   base. *fork-only*
+- CI installs its tools on the Windows runner again: `taiki-e/install-action` moves to v2.90.19 in fork
+  CI and in upstream's `ci.yml`, since the `windows-2022` image no longer has `unzip`. *fork-only*
 - Fork documentation, fork CI, and a Linux build and test image shared by CI and local
   runs. *fork-only*
 - Self-update is disabled. *fork-only*

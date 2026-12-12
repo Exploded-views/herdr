@@ -166,6 +166,7 @@ CI checks that this table names every upstream file the fork modifies, against t
 | `docs/next/website/src/content/docs/agents.mdx`, `docs/next/website/src/content/docs/ja/agents.mdx`, `docs/next/website/src/content/docs/zh-cn/agents.mdx` | changed | A fork-only note that attach is not covered by the allow-list |
 | `docs/next/website/src/content/docs/config-reference.mdx`, `docs/next/website/src/content/docs/ja/config-reference.mdx`, `docs/next/website/src/content/docs/zh-cn/config-reference.mdx` | changed | A fork-only paragraph on the user-defined `[access.default]` and `[access.<name>]` tables and the reserved agent names |
 | `docs/fork.md` | new | "A node that takes input from other hosts", and the Limits bullets for the gated class, the SSH key boundary, the four routes, bring-up, loosening, plugins after a handoff, peer identity, pane control, attach and the R2 gap |
+| `.github/workflows/ci.yml`, `.github/workflows/fork-ci.yml`, `docs/ci.md` | changed | Upstream's `ci.yml` pins `taiki-e/install-action` to v2.90.19 (from v2.87.22), as `fork-ci.yml` does: the `windows-2022` image has no `unzip`, and v2.90.19 extracts with 7z, so the Windows jobs can install their tools |
 
 ## Limits
 
