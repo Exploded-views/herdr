@@ -4,7 +4,9 @@
 
 `.github/workflows/fork-ci.yml` is **fork-only**. Every job carries
 `if: github.repository == 'Exploded-views/herdr'`, so it doesn't run in upstream's repository
-or in forks of this fork. Upstream's workflows are untouched. Upstream's `ci.yml` runs on
+or in forks of this fork. Upstream's workflows are untouched but for one pin: `ci.yml` pins
+`taiki-e/install-action` to v2.90.19, which extracts with 7z when the Windows runner image has
+no `unzip` (the pin upstream used fails there). Upstream's `ci.yml` runs on
 pushes to `master` and `windows` **and on every pull request**, including pull requests into
 `integ/next`, so it also runs in the fork once Actions is on (useful Windows coverage, at the
 cost of duplicate minutes).
@@ -163,8 +165,8 @@ Exploded-views/herdr, actions are pinned by full SHA, and the only secret is the
 
 ## Repository settings
 
-These are settings, not file edits: upstream's workflow files stay untouched. In the same
-sitting as enabling Actions, and before any push to `master`:
+These are settings, not file edits: apart from the `ci.yml` pin above, upstream's workflow
+files stay untouched. In the same sitting as enabling Actions, and before any push to `master`:
 
 - `gh workflow disable` these upstream workflows, which have no repository guard and would
   act or fail in the fork:
