@@ -3,10 +3,10 @@
 > official path is upstream discussion
 > [herdrdev/herdr#5638](https://github.com/herdrdev/herdr/discussions/5638); this fork is
 > dropped the moment upstream ships an equivalent. It is not affiliated with or endorsed
-> by herdr's maintainers. Please don't report fork issues upstream. See
-> [docs/fork.md](docs/fork.md) and [FORK.md](FORK.md).
+> by herdr's maintainers. Please don't report fork issues upstream; report them in this
+> repository's issues. See [docs/fork.md](docs/fork.md) and [FORK.md](FORK.md).
 
-The install commands further down install upstream herdr, not this fork. To install the fork, download a binary from this repo's [Releases](https://github.com/Exploded-views/herdr/releases) (latest: `v0.9.5-ev.3`).
+The install commands further down install upstream herdr, not this fork. To install the fork, download a binary from this repo's [Releases](https://github.com/Exploded-views/herdr/releases) (latest: `v0.9.5-ev.3`). Releases ship macOS and Linux tarballs, each with a `.sha256` file, and no Windows binary; [docs/releases.md](docs/releases.md#signing-and-macos-quarantine) covers checking a download and clearing the macOS quarantine attribute.
 
 ## Divergence from upstream
 
@@ -102,7 +102,7 @@ if you are an ai agent helping with this repository, read [`AGENTS.md`](./AGENTS
 ## development
 
 ```bash
-git clone https://github.com/herdrdev/herdr
+git clone https://github.com/Exploded-views/herdr
 cd herdr
 cargo build --release
 

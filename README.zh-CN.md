@@ -1,3 +1,6 @@
+> **Unofficial fork of herdr** (Exploded-views/herdr). This translation is upstream's text and
+> has not been updated for the fork. See [README.md](README.md).
+
 # herdr
 
 
