@@ -3514,8 +3514,9 @@ mod tests {
             super::random_secret().unwrap(),
             super::random_secret().unwrap(),
         );
-        assert_ne!(a, [0u8; 32]);
-        assert_ne!(a, b);
+        // `assert!`, not `assert_ne!`: a failure must not print the random bytes.
+        assert!(a != [0u8; 32], "the random secret is all zeros");
+        assert!(a != b, "two random secrets are equal");
     }
 
     use std::{

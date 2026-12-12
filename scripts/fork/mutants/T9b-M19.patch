@@ -1,0 +1,14 @@
+# herdr-fork: mutant T9b-M19: the caller registry loads even when another user owns the file. Unofficial stopgap; see FORK.md.
+diff --git a/src/access/registry.rs b/src/access/registry.rs
+index 15d36ca8..325bbdee 100644
+--- a/src/access/registry.rs
++++ b/src/access/registry.rs
+@@ -133,7 +133,7 @@ impl CallerRegistry {
+             ));
+         }
+         // So can whoever owns it, and the owner's mode bits are theirs to set.
+-        if owned_by_other_user(&file)? {
++        if false && owned_by_other_user(&file)? {
+             return Err(io::Error::new(
+                 io::ErrorKind::PermissionDenied,
+                 format!(

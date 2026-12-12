@@ -17,13 +17,15 @@ Denylist: $SCRUB_DENYLIST or ~/.config/crewkit/denylist.txt, one case-insensitiv
 regex per line. CR line endings are ignored. Blank lines and lines starting with "#" are
 comments, so a pattern that must start with "#" is written "[#]...". A line may end in a label,
 exactly one space then "#class=<word>" (lowercase letters, digits or "-"); the pattern is what
-comes before it. Anything else on a pattern line that looks like a tag ("#", "class" and "=" in
-any case, with or without spaces between) is an error naming only its line number, and so is any "#" that follows whitespace or a
-non-ASCII byte, and a fullwidth "\uff03": a pattern line carries no free-form notes.
+comes before it. Anything else on a pattern line that looks like a tag ("#" then "class", in
+any case, with or without spaces between) is an error naming only its line number, and so is any
+"#" that follows whitespace or a non-ASCII byte, and a fullwidth "\uff03": a pattern line carries
+no free-form notes. A literal "#" is written "[#]", which works anywhere on the line.
 
-Run it directly (its shebang is python3 -I) or as python3 -I; run any other way it exits 2. Only
-an isolated interpreter ignores modules planted next to it or on PYTHONPATH (sitecustomize runs
-before the first line, so the script can't defend against a non-isolated start).
+Run it directly (its shebang is python3 -I) or as python3 -I; run any other way it refuses with
+exit 2, unless startup code has already taken over, which no script can prevent. Only an isolated
+interpreter ignores modules planted next to it or on PYTHONPATH (sitecustomize runs before the
+first line, so the script can't defend against a non-isolated start).
 
 Matching uses grep -E, in the C locale and in a UTF-8 locale, so a term next to a byte that is
 not valid UTF-8 is still found. Exit 0 = clean, 1 = hits, 2 = usage or scan error. An error is
@@ -81,7 +83,9 @@ def strip_class_tag(line, lineno):
         return line
     m = CLASS_TAG.fullmatch(line)
     if not m or TAG_LIKE.search(m.group(1)):
-        raise ScanError(f"denylist line {lineno} has a malformed class tag")
+        raise ScanError(
+            f"denylist line {lineno} has a '#' that is not a class tag (write [#] for a literal '#')"
+        )
     return m.group(1)
 
 

@@ -1,0 +1,13 @@
+# herdr-fork: mutant T9b-M20: run_server never calls drop_caller_token_env. Unofficial stopgap; see FORK.md.
+diff --git a/src/server/headless/bootstrap.rs b/src/server/headless/bootstrap.rs
+index 52c2b172..a1bddda8 100644
+--- a/src/server/headless/bootstrap.rs
++++ b/src/server/headless/bootstrap.rs
+@@ -3,7 +3,6 @@ use super::*;
+ 
+ /// Run the headless server. This is the entry point called from main.rs.
+ pub fn run_server() -> io::Result<()> {
+-    drop_caller_token_env();
+     let launcher_warning = crate::platform::leave_launcher_job();
+     crate::platform::ignore_server_hangup();
+     let args: Vec<String> = std::env::args().collect();
