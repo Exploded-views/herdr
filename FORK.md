@@ -45,6 +45,8 @@ CI checks that this table names every upstream file the fork modifies, against t
 | Path | Kind | Why |
 |---|---|---|
 | `README.md` | changed | Banner: unofficial stopgap fork, link to #5638; "Divergence from upstream" section |
+| `CONTRIBUTING.md` | changed | Fork note: the policy is upstream's; fork issues go in this repository |
+| `README.zh-CN.md` | changed | Banner: unofficial fork, translation not updated for the fork, link to README.md |
 | `.gitignore` | changed | Lets `docs/fork.md`, `docs/ci.md` and `docs/releases.md` be tracked (upstream ignores `/docs/*`) |
 | `FORK.md` | new | This list |
 | `FORK-CHANGELOG.md` | new | Fork changes, labelled *upstream candidate* or *fork-only* |
