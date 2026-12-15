@@ -1,5 +1,9 @@
 # Contributing to Herdr
 
+> **Note for this fork** (Exploded-views/herdr). The policy below is upstream's text and governs
+> [herdrdev/herdr](https://github.com/herdrdev/herdr). Issues about the fork go in this
+> repository's issues, not upstream's.
+
 ## Herdr does not accept unsolicited pull requests
 
 We tried opening the pull request gate. It did not work.

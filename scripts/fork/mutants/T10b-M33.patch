@@ -1,0 +1,14 @@
+# herdr-fork: mutant T10b-M33: the writer waits a full batch delay whatever the first entry's age. Unofficial stopgap; see FORK.md.
+diff --git a/src/access/input_log.rs b/src/access/input_log.rs
+index 79100a55..ee90233e 100644
+--- a/src/access/input_log.rs
++++ b/src/access/input_log.rs
+@@ -660,7 +660,7 @@ pub(crate) fn spawn_writer(
+             pacer.wakes.fetch_add(1, Ordering::Relaxed);
+             // A flush or a read is waiting for the answer: no batch wait.
+             if !pacer.urgent.swap(false, Ordering::SeqCst) {
+-                let wait = pacer.wait_at(now_ms());
++                let wait = WRITER_BATCH_DELAY;
+                 #[cfg(test)]
+                 pacer
+                     .last_wait_ms_plus_one

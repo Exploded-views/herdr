@@ -17,6 +17,8 @@ herdr --default-config
 自定义命令绑定（`[[keys.command]]`）是用户自定义的表，因此不在此处逐键列出，
 见[自定义命令按键绑定](/zh-cn/docs/configuration/#自定义命令按键绑定)。
 
+仅限 fork:`[access.default]` 和 `[access.<name>]` 表同样由用户定义(名称是智能体名称),因此不按键逐一列出。每个表都接受 `accept_from`(`any`,或由 `none`、`outside` 和 `caller:<name>` 组成的列表)、`input_mode`(`any` 或 `human-only`)和 `wake`(`allow` 或 `deny`:主机提示调用方是否可以向该窗格发送提示;只设置 `wake` 的小节不绑定策略)。`[access.default]` 在每个智能体首次被检测到时绑定一个固定的策略;`[access.<name>]` 在 `herdr agent start <name>` 于没有绑定的窗格中启动智能体时绑定。智能体名称 `remote_input`、`bridge_agent`、`remote_owner_tui`、`input_log` 和 `node_name` 是保留的:它们是 `[access]` 的键,所以不能用这些名称启动或重命名智能体。见[访问控制](/zh-cn/docs/socket-api/#访问控制)。
+
 各键的描述目前为英文。
 
 <ConfigReference

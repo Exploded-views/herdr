@@ -148,6 +148,13 @@ pub(crate) fn for_local() -> Result<Option<CallerToken>, String> {
     )
 }
 
+/// Serializes the tests that set or remove `HERDR_CALLER_TOKEN_FILE` in the real environment.
+#[cfg(test)]
+pub(crate) fn test_env_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
 #[cfg(test)]
 thread_local! {
     /// Stands in for the `--caller-token-file` flag in tests, per thread.

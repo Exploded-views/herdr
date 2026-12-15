@@ -173,3 +173,5 @@ herdr agent attach reviewer --takeover
 ```
 
 想对非智能体终端获得相同的直接附加行为时,用 `herdr terminal attach <terminal_id>`。
+
+仅限 fork:窗格可以拒绝输入,除非发送者在其允许列表中。attach 不在允许列表的范围内:窗格内的 `herdr agent attach` 以及通过 SSH 连接的客户端,仍可向输入模式为 `any` 的受保护窗格输入,`remote_owner_tui = "deny"` 也无法阻止;设为 `human-only` 的窗格只接受来自所有窗格之外的客户端的 attach 输入。见[访问控制](/zh-cn/docs/socket-api/#访问控制)。

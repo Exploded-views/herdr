@@ -4,7 +4,9 @@
 
 `.github/workflows/fork-ci.yml` is **fork-only**. Every job carries
 `if: github.repository == 'Exploded-views/herdr'`, so it doesn't run in upstream's repository
-or in forks of this fork. Upstream's workflows are untouched. Upstream's `ci.yml` runs on
+or in forks of this fork. Upstream's workflows are untouched but for one pin: `ci.yml` pins
+`taiki-e/install-action` to v2.90.19, which extracts with 7z when the Windows runner image has
+no `unzip` (the pin upstream used fails there). Upstream's `ci.yml` runs on
 pushes to `master` and `windows` **and on every pull request**, including pull requests into
 `integ/next`, so it also runs in the fork once Actions is on (useful Windows coverage, at the
 cost of duplicate minutes).
@@ -67,7 +69,8 @@ real CLI processes started from those panes, a shell-client socket and a simulat
   binary (the `sshd` one copied to a temporary directory under that name). The suite adds no `[[bin]]` or example
   target, so nothing here can reach a release build.
 - The two ssh tests assume the harness is not itself running under ssh; they skip with a message when
-  `SSH_CONNECTION` or `SSH_TTY` is set.
+  `SSH_CONNECTION` or `SSH_TTY` is set, and fail instead of skipping when `CI` is also set, so a CI
+  run can't pass without them.
 - No assertion depends on timing: waits poll for an outcome with a 30 second hang guard, and a refusal is proven by
   a later control input that does arrive while the refused one never does.
 - `live_handoff_carries_access_policy` is Linux only, as upstream leaves its live_handoff binary out of the macOS
@@ -163,8 +166,8 @@ Exploded-views/herdr, actions are pinned by full SHA, and the only secret is the
 
 ## Repository settings
 
-These are settings, not file edits: upstream's workflow files stay untouched. In the same
-sitting as enabling Actions, and before any push to `master`:
+These are settings, not file edits: apart from the `ci.yml` pin above, upstream's workflow
+files stay untouched. In the same sitting as enabling Actions, and before any push to `master`:
 
 - `gh workflow disable` these upstream workflows, which have no repository guard and would
   act or fail in the fork:

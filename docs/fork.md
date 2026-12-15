@@ -35,9 +35,9 @@ Upstream ships no `NOTICE` file, and the fork adds none. Files the fork changes 
 - Nothing is ever pushed upstream. The local `upstream` remote's push URL is
   `DISABLED-never-push-upstream`.
 - Releases are tagged from `integ/next` as `vX.Y.Z-ev.N` (see [releases.md](releases.md)).
-- Upstream's own workflows stay as they are. The fork's checks are in
-  `.github/workflows/fork-ci.yml`, whose jobs skip in upstream's repository (see
-  [ci.md](ci.md)).
+- Upstream's own workflows stay as they are, except one pin in `ci.yml` (see [ci.md](ci.md)).
+  The fork's checks are in `.github/workflows/fork-ci.yml`, whose jobs skip in upstream's
+  repository.
 - **Upstream merge checklist.** Upstream workflows arrive *enabled*. After every
   `git merge upstream/master`, run
   `git diff --name-status <previous upstream>..upstream/master -- .github/workflows`. Disable
@@ -135,7 +135,22 @@ Access policies are opt-in. No input is gated until you set one, either on a pan
 
 Changes to `[access]` are read when the server starts. `herdr server reload-config` does not apply them, so restart the server after any `[access]` edit (and drain first, as below).
 
-Don't set `remote_input = "bridge-only"` until `bridge_agent` names this node's bridge. If it's unset, all API input from another host is refused, and the message names "this node's bridge". Even then, an SSH TUI client still types like an outside client unless you also set `remote_owner_tui = "deny"` (see the Limits).
+Don't set `remote_input = "bridge-only"` until `bridge_agent` names this node's bridge. If it's unset, all API input from another host is refused, and the message names "this node's bridge". Even then, an SSH TUI client still types like an outside client unless you also set `remote_owner_tui = "deny"`, which takes effect only together with `remote_input = "bridge-only"` (see the Limits).
+
+### A node that takes input from other hosts
+
+The recommended config sets only the bridge, plus `remote_input`:
+
+```toml
+[access]
+remote_input = "bridge-only"
+bridge_agent = "bridge"
+
+[access.bridge]
+accept_from = ["caller:daemon", "caller:peer-a"]
+```
+
+Leave `[access.default]` out unless you want it. It binds a sticky policy to every agent the first time it is detected, and a principal can't name a pane, so an orchestrator that started a worker could not `agent prompt` it afterwards. With `remote_input = "bridge-only"`, remote TUIs still type under the default `remote_owner_tui = "allow"` (see the known bypasses); set `remote_owner_tui = "deny"` together with `remote_input = "bridge-only"` to make them view-only for typing and image paste. A client attached over SSH still types into a pane whose mode is `any`; with `deny` set, `human-only` on any other pane stops that (under the default `allow` a `human-only` pane admits it). On this config the bridge list names only callers, so the owner's own local TUI can't type into the bridge either. The layout, the forced-command keys, the two bring-up paths and the retarget step are in "Access control" in the [socket API](next/website/src/content/docs/socket-api.mdx).
 
 ### Install
 
@@ -219,6 +234,48 @@ At one uid, this is a guardrail against **misrouted input from cooperative agent
 security boundary. Every agent runs as the same user as the herdr server, so the fork can't
 stop a process that sets out to get around it:
 
+- **Only `Input` is gated in v1.** Every API method has an access class (`Input`, `Read`,
+  `Control` or `Meta`), but v1 checks `Input` only, plus four admin-only cases: the
+  `access.caller.*` methods, `access.pane.set`, `access.log`, and an `agent.start` that would let in more than
+  the pane accepts now. The one other rule is for renames and agent reports aimed at a protected
+  pane (see the host-prompt caller below). The `Control` and `Meta` assignments are provisional: spawn operations
+  (`workspace.create`, `tab.create`, `pane.split`, `worktree.*`, `plugin.pane.open`),
+  `pane.link.activate` (which runs a plugin action), `plugin.unlink`, `plugin.disable` and
+  `server.reload_agent_manifests` may change class when `Control` gating is added in v1.1. None of
+  them writes caller-chosen bytes into an existing pane.
+- **The real boundary across hosts is the SSH key.** An unrestricted key into a node is the owner
+  of that node: it can edit `config.toml`, start tmux or run anything. `remote_input =
+  "bridge-only"` means something only when every other host's key into the node is a
+  forced-command key. An SSH login with an unrestricted key can run `herdr access caller add`
+  (it classifies as `outside`), bind a token to any pane, and pass the bridge-only rule with it.
+  That is not a herdr hole: at one uid an unrestricted key is full access anyway. Peers get
+  forced-command keys only.
+- **Four routes into a node.** R1: `herdr --machine <node> <cmd>`, stamped `remote`. R2: `herdr
+  --remote <node>` and remote attach, a TUI over the client socket. R3: a per-pair
+  forced-command key running a local `herdr agent prompt` with a token file that lives on the
+  node (one key and one node-local token per ordered pair; the token never leaves the node).
+  R4: any other SSH login running `herdr` locally. On a bridge-only node R1 input is refused
+  everywhere, the bridge included, because the stamp gives `remote`, which has no token and never
+  matches. `--machine` forwards only `workspace`, `worktree`, `tab`, `pane`, `notification`, `agent` (not `agent attach`, not `agent explain --file`), `api snapshot`, `status server`, some `plugin` subcommands (`link`, `unlink`, `enable`, `disable`, `list`, `action`, `log`, `logs`, `pane`) and `server stop`, `reload-config`, `agent-manifests` and `reload-agent-manifests`. The CLI refuses everything else on the client, before it connects: `access`, attach, `server live-handoff`, `plugin install`, `integration` and every other local management command. Of what is forwarded, only the requests that send input are gated (`agent prompt`, `agent send-keys`, `agent start`, `pane send-text`, `pane send-keys`, `pane run`); the rest are not in v1, so `pane close`, `pane split`, `server stop` and reads still run. Of a peer's routes, only R3 reaches the bridge through the API.
+- **Bring-up has two paths.** Over SSH, run `herdr access pane set <bridge-pane> --accept-from
+  <the full list>` and then `herdr agent start bridge ...`: a pane that already has a policy
+  keeps its binding and policy at start, so `[access.bridge]` does not apply on that path.
+  Locally, `herdr agent start` into a pane with no binding applies `[access.bridge]`.
+- **Policy can be loosened at runtime.** `access.pane.set` is refused from a pane, from `unknown`
+  and from `remote`, but any process outside every pane may use it, so a policy can be loosened
+  with no config edit or restart. An `agent.start` that asks for more access than the pane has
+  now, or `any` on a pane that was not already opened on purpose, is an admin request as well,
+  and must also pass the pane's own check.
+- **Plugins after a handoff.** A process that descends from the server is `unknown`. A plugin
+  process started by an earlier server before a live handoff reparents to init and classifies as
+  `outside`.
+- **Peer identity is race-free on macOS only, until `SO_PEERPIDFD`.** macOS checks each link's
+  unique id, so the peer and its ancestry can't be swapped mid-walk. Linux uses `SO_PEERCRED` plus
+  start-time checks, which are best-effort.
+- **Pane control skips the bridge-only rule.** The bridge-only rule covers `Input`. On a
+  bridge-only node an SSH login cannot start an agent in a pane with no policy (that is `Input`),
+  but it can in a pane that has a policy: that is pane control, allowed from outside, over SSH
+  too, even with a looser `--accept-from` or `any`, because an unrestricted key is the owner.
 - Any process can read a caller's token file and send input as that caller, but only to the
   one pane that token is bound to.
 - Any process can edit herdr's config and restart the server, or edit the protected agent's
@@ -264,7 +321,7 @@ stop a process that sets out to get around it:
 - **What the input log is.** A local guardrail record, not an audit trail. Any process at the
   same uid can edit or delete it, and it is not synced to disk, so it survives a crash only up
   to the writer's last write. The writer sleeps with no timer and is woken by the first entry
-  after it went idle (the server wakes it once the request or client event has been handled and answered, so the input path pays no system call), then writes: an entry is written within 50 ms after its request handler returns, and the first entry after idle within 100 ms of the input unless the handler itself runs longer; no entry is skipped in either case. So a crash loses at most the entries from the
+  after it went idle (the server wakes it once the request or client event has been handled and answered, so the input path pays no system call), then writes: an entry is written within 50 ms after its request handler returns, and the first entry after idle within 100 ms of the input unless the handler itself runs longer; no entry is skipped in either case, and a slow handler only delays an entry, it never drops it. So a crash loses at most the entries from the
   last 50 ms (and no more than the 1024 the channel holds) plus the latest burst, which stays open to repeats (up to 2 seconds of typing) and is written when
   the next input arrives, a read or a stop closes it: on a quiet pane it may stay out of the file
   indefinitely, and a crash loses it however old it is. A read with `access log` writes everything first. When the writer falls behind, entries are dropped and a `dropped` marker is written;
@@ -341,10 +398,13 @@ stop a process that sets out to get around it:
 
 **Known bypasses in v1.** These are scheduled for v1.1 or left to upstream:
 
-- **Attach.** `herdr agent attach` from inside a pane can still type into a protected pane.
-  Terminal attach and the attach client's raw input are not gated by the allow-list. They are
-  gated by the input mode: a pane set to `human-only` takes attach input only from an outside
-  client.
+- **Attach.** `herdr agent attach` from inside a pane can still type into a protected pane, and
+  so can a client attached over SSH (remote attach). Terminal attach and the attach client's
+  raw input are not gated by the allow-list, and `remote_owner_tui = "deny"` does not stop them:
+  a pane whose input mode is `any` takes attach input from anyone. They are gated by the input
+  mode: a pane set to `human-only` takes attach input only from an outside client, and under
+  `bridge-only` plus `deny` not from one that came in over SSH. The bridge's mode must stay
+  `any`, so attach can always type into the bridge.
 - **Live handoff.** `herdr server live-handoff --import-exe` can swap in a build without the
   allow-list. Once any access policy, input mode, bridge-only setting or caller token has been in
   use, it stays refused from every caller but one outside every pane for the life of the saved
@@ -363,6 +423,10 @@ stop a process that sets out to get around it:
   a policy is bound mid-read (it still sends the wheel events that undo its own scrolling).
 - **Focus.** `pane focus` and `agent focus` can move the TUI's focus to a protected pane
   while you type.
+- **Remote TUIs (the R2 gap).** With `remote_owner_tui = "allow"` (the default), anyone who can
+  open a remote TUI to this node (`herdr --remote <node>`), including an agent in a pane on
+  another host, can type into any pane here, the bridge included. The bridge-only rule doesn't
+  cover remote TUIs. Set `remote_owner_tui = "deny"` to make remote TUIs view-only. This needs `remote_input = "bridge-only"` as well: `deny` is ignored without it (with a diagnostic), and remote TUIs type as before. Even with both set, a remote client attached to a pane's terminal can still type into a pane whose input mode is `any`, whatever its allow-list; set that pane to `human-only` to stop it (an attached client that came in over SSH is then refused too; the bridge's mode must stay `any`, so attach can always type into the bridge). TUI typing and image paste are checked against the pane's allow-list, so a pane whose list omits `outside` refuses them from a local or a remote TUI. The recommended `[access.bridge]` list names only callers, so with that config the owner's own local TUI can't type into the bridge either (attach still can).
 
 The full design, including what a real boundary would take (the bridge under its own uid),
 is kept privately.

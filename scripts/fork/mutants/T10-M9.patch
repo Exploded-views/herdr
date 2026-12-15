@@ -1,0 +1,17 @@
+# herdr-fork: mutant T10-M9: popup input from a missing client is allowed. Unofficial stopgap; see FORK.md.
+diff --git a/src/server/headless.rs b/src/server/headless.rs
+index 046cdeb9..30cae6a5 100644
+--- a/src/server/headless.rs
++++ b/src/server/headless.rs
+@@ -1204,10 +1204,7 @@ impl HeadlessServer {
+                 client_id,
+                 "client popup input from a missing client refused"
+             );
+-            return Err(crate::access::policy::AccessDenied::Input {
+-                label: "popup".to_owned(),
+-                from: "unknown".to_owned(),
+-            });
++            return Ok(());
+         };
+         self.app.check_client_popup_input(&client.caller, terminal)
+     }

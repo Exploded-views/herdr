@@ -1,0 +1,14 @@
+# herdr-fork: mutant T9b-M18: the terminal resolver no longer refuses `acc_` targets up front. Unofficial stopgap; see FORK.md.
+diff --git a/src/app/terminal_targets.rs b/src/app/terminal_targets.rs
+index 1d1f5dc7..cd3cbac7 100644
+--- a/src/app/terminal_targets.rs
++++ b/src/app/terminal_targets.rs
+@@ -37,7 +37,7 @@ impl App {
+     ) -> Result<TerminalTarget, TerminalTargetError> {
+         // `acc_` names a binding, which only agent targets address; no name,
+         // label or id here may ever match one.
+-        if target.starts_with(crate::access::policy::BINDING_PREFIX) {
++        if false && target.starts_with(crate::access::policy::BINDING_PREFIX) {
+             return Err(TerminalTargetError::NotFound {
+                 target: target.to_string(),
+             });

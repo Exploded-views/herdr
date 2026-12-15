@@ -262,9 +262,35 @@ mod tests {
 
     #[test]
     fn bootstrap_drops_the_caller_token_file_variable() {
+        let _env = crate::cli::caller_token::test_env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let var = crate::cli::caller_token::ENV_VAR;
+        let before = std::env::var_os(var);
         std::env::set_var(var, "/x/tok");
         drop_caller_token_env();
-        assert!(std::env::var_os(var).is_none());
+        let after = std::env::var_os(var);
+        match before {
+            Some(value) => std::env::set_var(var, value),
+            None => std::env::remove_var(var),
+        }
+        assert!(after.is_none());
+    }
+
+    /// `run_server` must drop the variable before it does anything else (before any thread or
+    /// child exists). Reading the function's source is the only way to pin the call without
+    /// starting a server.
+    #[test]
+    fn run_server_drops_the_caller_token_variable_first() {
+        let source = include_str!("bootstrap.rs");
+        let body = source
+            .split_once("pub fn run_server() -> io::Result<()> {")
+            .map(|(_, rest)| rest)
+            .expect("run_server");
+        let first = body
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with("//"));
+        assert_eq!(first, Some("drop_caller_token_env();"));
     }
 }

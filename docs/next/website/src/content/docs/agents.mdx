@@ -173,3 +173,5 @@ herdr agent attach reviewer --takeover
 ```
 
 Use `herdr terminal attach <terminal_id>` when you want the same direct attach behavior for a non-agent terminal.
+
+Fork-only: a pane can refuse input unless the sender is on its allow-list. Attach is not covered by the allow-list: `herdr agent attach` from inside a pane, and a client attached over SSH, can still type into a protected pane whose input mode is `any`, and `remote_owner_tui = "deny"` does not stop it. A pane set to `human-only` takes attach input only from a client outside every pane. See [Access control](/docs/socket-api/#access-control).

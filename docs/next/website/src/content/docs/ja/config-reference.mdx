@@ -18,6 +18,8 @@ herdr --default-config
 ここではキーごとに掲載していません。
 [カスタムコマンドキーバインド](/ja/docs/configuration/#カスタムコマンドキーバインド)を参照してください。
 
+フォーク専用:`[access.default]` と `[access.<name>]` のテーブルもユーザー定義(名前はエージェント名)のため、キーごとには掲載していません。どちらも `accept_from`(`any`、または `none`、`outside`、`caller:<name>` のリスト)、`input_mode`(`any` または `human-only`)、`wake`(`allow` または `deny`。ホストプロンプト呼び出し元がそのペインにプロンプトを送れるかどうか。`wake` だけを設定したセクションはポリシーをバインドしません)を取ります。`[access.default]` は各エージェントが最初に検出されたときに固定のポリシーをバインドし、`[access.<name>]` は、バインドのないペインで `herdr agent start <name>` がエージェントを起動したときにバインドします。エージェント名 `remote_input`、`bridge_agent`、`remote_owner_tui`、`input_log`、`node_name` は予約されています。これらは `[access]` のキーなので、この名前でエージェントを起動したり名前を変更したりすることはできません。[アクセス制御](/ja/docs/socket-api/#アクセス制御)を参照してください。
+
 各キーの説明は現時点では英語です。
 
 <ConfigReference
