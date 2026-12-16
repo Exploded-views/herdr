@@ -81,7 +81,41 @@ else
   mkdir -p "$work"
 fi
 log=$(mktemp)
-trap 'rm -f "$log"; [[ -n ${MUTANTS_WORK:-} ]] || rm -rf "$work"' EXIT
+cleanup() { rm -f "$log"; [[ -n ${MUTANTS_WORK:-} ]] || rm -rf "$work"; }
+trap cleanup EXIT
+
+# A time limit (bitc, timeout(1)) sends SIGTERM to the whole process group and SIGKILL after a
+# grace period. With no TERM trap the runner died at once, and its EXIT trap removed the copy while
+# the build, still running, kept writing into it, so the copy was left behind. A TERM trap alone
+# would wait for the build, since bash runs a trap only once its foreground child has exited. So
+# each cargo call runs as a background job that `wait` follows: a signal interrupts the wait at
+# once, and stop() kills every live job's process tree by exact pid before it removes the copy.
+in_work() { # cmd...: run in the work copy as a background job; returns its status
+  (cd "$work" && exec "$@") &
+  wait "$!"
+}
+kill_tree() { # pid: stop it so it spawns nothing more, kill its descendants, then kill it
+  local pid=$1 kid
+  kill -STOP "$pid" 2>/dev/null
+  for kid in $(pgrep -P "$pid" 2>/dev/null); do
+    kill_tree "$kid"
+  done
+  kill -KILL "$pid" 2>/dev/null
+}
+stop() { # exit status (128 + signal)
+  trap '' TERM INT HUP # a second signal must not cut the walk short and leave processes stopped
+  local job
+  for job in $(jobs -p); do # bash's own jobs, not a pid saved earlier
+    kill_tree "$job"
+  done
+  wait 2>/dev/null
+  exit "$1" # the EXIT trap removes the log and the work copy
+}
+command -v pgrep >/dev/null ||
+  echo "run-mutants.sh: no pgrep; a stop kills only the top build process, not its children" >&2
+trap 'stop 143' TERM
+trap 'stop 130' INT
+trap 'stop 129' HUP
 git -C "$root" ls-files -z | tar -C "$root" --null -T - -cf - | tar -C "$work" -xf - || exit 2
 # Zig unpacks its packages into the project (gitignored, so not tracked); the copy needs them.
 zigpkg=vendor/libghostty-vt/zig-pkg
@@ -99,14 +133,14 @@ for f in "${filters[@]}"; do
   baseline_filter=${baseline_filter:+$baseline_filter | }"($f)"
 done
 echo "baseline: building and running this shard's tests on the clean copy"
-if ! (cd "$work" && cargo nextest run --locked --profile mutants --no-run) >"$log" 2>&1; then
+if ! in_work cargo nextest run --locked --profile mutants --no-run >"$log" 2>&1; then
   tail -n 40 "$log" | sed -e 's/^/    | /'
   echo "run-mutants.sh: baseline failed: the unmutated copy does not build" >&2
   exit 2
 fi
-if ! (cd "$work" && cargo nextest run --locked --profile mutants --no-tests=fail -E "$baseline_filter" \
+if ! in_work cargo nextest run --locked --profile mutants --no-tests=fail -E "$baseline_filter" \
   --no-fail-fast --status-level fail --final-status-level fail --failure-output final \
-  --success-output never) >"$log" 2>&1; then
+  --success-output never >"$log" 2>&1; then
   tail -n 40 "$log" | sed -e 's/^/    | /'
   echo "run-mutants.sh: baseline failed: the shard's tests do not pass on the unmutated copy" >&2
   exit 2
@@ -130,12 +164,12 @@ for ((i = 0; i < n; i++)); do
   elif ! g apply "$patch" >"$log" 2>&1; then
     verdict=STALE
   else
-    if ! (cd "$work" && cargo nextest run --locked --profile mutants --no-run) >"$log" 2>&1; then
+    if ! in_work cargo nextest run --locked --profile mutants --no-run >"$log" 2>&1; then
       verdict=BROKEN
     else
-      (cd "$work" && cargo nextest run --locked --profile mutants --no-tests=fail -E "$filter" --no-fail-fast \
+      in_work cargo nextest run --locked --profile mutants --no-tests=fail -E "$filter" --no-fail-fast \
         --status-level fail --final-status-level fail --failure-output final \
-        --success-output never) >"$log" 2>&1
+        --success-output never >"$log" 2>&1
       case $? in
         0) verdict=SURVIVED ;;
         100) verdict=KILLED ;;
